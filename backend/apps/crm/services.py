@@ -2,9 +2,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core import audit, outbox
+from apps.core.db import claim, lock_row
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.state import StateMachine
-from apps.core.versioning import check_version
 
 from .models import Lead, LeadStageChange, Quote, QuoteLine
 
@@ -24,8 +24,7 @@ QUOTE_MACHINE = StateMachine(
 
 @transaction.atomic
 def change_lead_stage(actor, lead: Lead, stage: str, *, expected_version: int, reason: str = "") -> Lead:
-    lead = Lead.objects.select_for_update().get(pk=lead.pk)
-    check_version(lead, expected_version)
+    lead = lock_row(Lead, lead.pk, expected_version=expected_version)
     if stage not in Lead.Stage.values:
         raise DomainError(ErrorCode.VALIDATION_ERROR, "Unknown stage.", fields={"stage": ["invalid choice"]})
     if lead.stage in Lead.TERMINAL_STAGES:
@@ -40,6 +39,7 @@ def change_lead_stage(actor, lead: Lead, stage: str, *, expected_version: int, r
             missing["expected_monthly_volume"] = ["required to qualify a lead"]
         if missing:
             raise DomainError(ErrorCode.LEAD_NOT_QUALIFIABLE, "A qualified lead needs a site and a volume.", fields=missing)
+    claim(lead)
     LeadStageChange.objects.create(
         organization=lead.organization, lead=lead, from_stage=lead.stage, to_stage=stage,
         changed_by=actor.user, reason=reason,
@@ -71,14 +71,14 @@ def replace_quote_lines(quote: Quote, lines: list[dict]) -> None:
 
 @transaction.atomic
 def send_quote(actor, quote: Quote, *, expected_version: int) -> Quote:
-    quote = Quote.objects.select_for_update().get(pk=quote.pk)
-    check_version(quote, expected_version)
+    quote = lock_row(Quote, quote.pk, expected_version=expected_version)
     QUOTE_MACHINE.assert_can(quote.status, Quote.Status.SENT)
     lines = list(quote.lines.select_related("service"))
     if not lines:
         raise DomainError(ErrorCode.VALIDATION_ERROR, "A quote needs at least one line.", fields={"lines": ["empty"]})
     if quote.valid_until < timezone.localdate():
         raise DomainError(ErrorCode.QUOTE_EXPIRED, "valid_until is in the past.", fields={"valid_until": ["past"]})
+    claim(quote)
     # Freeze prices and estimated cost: lines become immutable once sent (CRM-02).
     for line in lines:
         line.standard_minutes = line.service.minutes_for(line.variant)
@@ -98,8 +98,7 @@ def accept_quote(actor, quote: Quote, *, expected_version: int):
 
     expired = False
     with transaction.atomic():
-        quote = Quote.objects.select_for_update().get(pk=quote.pk)
-        check_version(quote, expected_version)
+        quote = lock_row(Quote, quote.pk, expected_version=expected_version)
         QUOTE_MACHINE.assert_can(quote.status, Quote.Status.ACCEPTED)
         if quote.valid_until < timezone.localdate():
             quote.status = Quote.Status.EXPIRED
@@ -123,8 +122,7 @@ def accept_quote(actor, quote: Quote, *, expected_version: int):
 
 @transaction.atomic
 def reject_quote(actor, quote: Quote, *, expected_version: int, reason: str) -> Quote:
-    quote = Quote.objects.select_for_update().get(pk=quote.pk)
-    check_version(quote, expected_version)
+    quote = lock_row(Quote, quote.pk, expected_version=expected_version)
     QUOTE_MACHINE.assert_can(quote.status, Quote.Status.REJECTED)
     quote.status = Quote.Status.REJECTED
     quote.decided_at = timezone.now()
@@ -139,9 +137,9 @@ def reject_quote(actor, quote: Quote, *, expected_version: int, reason: str) -> 
 @transaction.atomic
 def revise_quote(actor, quote: Quote, *, expected_version: int) -> Quote:
     """A revision is a new quote (revision+1) in draft; the original is superseded."""
-    quote = Quote.objects.select_for_update().get(pk=quote.pk)
-    check_version(quote, expected_version)
+    quote = lock_row(Quote, quote.pk, expected_version=expected_version)
     QUOTE_MACHINE.assert_can(quote.status, Quote.Status.SUPERSEDED)
+    claim(quote)
     new = Quote.objects.create(
         organization=quote.organization, client=quote.client, site=quote.site, lead=quote.lead,
         quote_group=quote.quote_group, revision=quote.revision + 1, supersedes=quote,
@@ -164,7 +162,7 @@ def expire_due_quotes(today=None) -> int:
     count = 0
     for quote in Quote.objects.filter(status=Quote.Status.SENT, valid_until__lt=today):
         with transaction.atomic():
-            locked = Quote.objects.select_for_update().get(pk=quote.pk)
+            locked = lock_row(Quote, quote.pk)
             if locked.status != Quote.Status.SENT:
                 continue
             locked.status = Quote.Status.EXPIRED

@@ -1,0 +1,4 @@
+# Optional: documents in Cloudflare R2 through its S3-compatible API (server/container deployments).
+# Enable with DOCUMENT_STORAGE=r2-s3 (or by setting R2_BUCKET); see docs/deploy-cloudflare.md.
+django-storages[s3]>=1.14,<2
+boto3>=1.34

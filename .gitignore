@@ -8,3 +8,11 @@ venv/
 *.sqlite3
 backend/staticfiles/
 .DS_Store
+node_modules/
+python_modules/
+staticfiles/
+.wrangler/
+.dev.vars
+backend/private_documents/
+.venv-workers/
+pylock.toml

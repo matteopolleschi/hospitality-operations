@@ -11,7 +11,12 @@ from django.utils import timezone
 from apps.access.models import Membership
 from apps.access.roles import Role
 from apps.catalog.models import SLA, Service, ServiceVariant
-from apps.contracts.models import Contract, ContractAttachment, ContractVersion, RateCardLine
+from apps.contracts.models import (
+    Contract,
+    ContractAttachment,
+    ContractVersion,
+    RateCardLine,
+)
 from apps.core.models import Document, Organization
 from apps.crm.models import Client, Site
 

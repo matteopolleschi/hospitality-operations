@@ -5,9 +5,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core import audit, outbox
+from apps.core.db import claim, lock_row
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.state import StateMachine
-from apps.core.versioning import check_version
 
 from .models import Contract, ContractAttachment, ContractVersion, RateCardLine
 
@@ -60,7 +60,7 @@ def find_rate_overlaps(version: ContractVersion, candidate: RateCardLine | None 
 
 
 def _check_line_within_version(version, line):
-    lf, lt = line.effective_range()
+    lf, lt = (line.valid_from or version.valid_from, line.valid_to or version.valid_to)
     if version.valid_from and lf and lf < version.valid_from or version.valid_to and lt and lt > version.valid_to:
         raise DomainError(ErrorCode.VALIDATION_ERROR, "Rate validity must fall within the contract version.",
                           fields={"valid_from": ["outside contract validity"]})
@@ -68,7 +68,7 @@ def _check_line_within_version(version, line):
 
 @transaction.atomic
 def save_rate_line(actor, version: ContractVersion, line: RateCardLine) -> RateCardLine:
-    version = ContractVersion.objects.select_for_update().get(pk=version.pk)  # serialises concurrent edits
+    version = lock_row(ContractVersion, version.pk)  # serialises concurrent edits
     ensure_editable(version)
     line.contract_version = version
     line.organization_id = version.organization_id
@@ -82,6 +82,7 @@ def save_rate_line(actor, version: ContractVersion, line: RateCardLine) -> RateC
             status_code=409,
         )
     created = line._state.adding
+    claim(version)
     line.save()
     version.bump_version()
     version.save(update_fields=["version", "updated_at"])
@@ -93,8 +94,9 @@ def save_rate_line(actor, version: ContractVersion, line: RateCardLine) -> RateC
 
 @transaction.atomic
 def delete_rate_line(actor, line: RateCardLine) -> None:
-    version = ContractVersion.objects.select_for_update().get(pk=line.contract_version_id)
+    version = lock_row(ContractVersion, line.contract_version_id)
     ensure_editable(version)
+    claim(version)
     audit.record("contract.rate_line_deleted", actor=actor, obj=version, data={"rate_line_id": str(line.pk)})
     line.delete()
     version.bump_version()
@@ -159,8 +161,7 @@ def create_contract_from_quote(actor, quote):
 
 @transaction.atomic
 def approve_version(actor, version: ContractVersion, *, expected_version: int) -> ContractVersion:
-    version = ContractVersion.objects.select_for_update().get(pk=version.pk)
-    check_version(version, expected_version)
+    version = lock_row(ContractVersion, version.pk, expected_version=expected_version)
     VERSION_MACHINE.assert_can(version.status, S.APPROVED)
     version.status = S.APPROVED
     version.approved_by = actor.user
@@ -190,39 +191,56 @@ def activation_problems(version: ContractVersion) -> dict:
 
 @transaction.atomic
 def activate_version(actor, version: ContractVersion, *, expected_version: int) -> ContractVersion:
-    version = ContractVersion.objects.select_for_update().select_related("contract").get(pk=version.pk)
-    check_version(version, expected_version)
+    version = lock_row(ContractVersion, version.pk, expected_version=expected_version, select_related=("contract",))
     problems = activation_problems(version)
     if problems:
         raise DomainError(ErrorCode.CONTRACT_PREREQUISITES_MISSING, "Contract cannot be activated.",
                           fields=problems, status_code=422)
     VERSION_MACHINE.assert_can(version.status, S.ACTIVE)
 
+    # Serialise activations per site (row lock on PostgreSQL, CAS on D1).
+    from apps.crm.models import Site
+
+    site = lock_row(Site, version.contract.site_id)
+
+    # 1) Validate everything first: D1 cannot roll back partial writes.
     predecessor = None
+    new_predecessor_end = None
     if version.amends_id:
-        predecessor = ContractVersion.objects.select_for_update().get(pk=version.amends_id)
+        predecessor = ContractVersion.objects.get(pk=version.amends_id)
         if predecessor.status in ContractVersion.IN_FORCE:
             if version.valid_from <= predecessor.valid_from:
                 raise DomainError(ErrorCode.VALIDATION_ERROR, "Amendment must start after the amended version.",
                                   fields={"valid_from": ["must be after predecessor start"]})
             if predecessor.valid_to is None or predecessor.valid_to >= version.valid_from:
-                predecessor.valid_to = version.valid_from - dt.timedelta(days=1)
-                predecessor.bump_version()
-                predecessor.save()
-                audit.record("contract.version_closed_by_amendment", actor=actor, obj=predecessor,
-                             data={"valid_to": predecessor.valid_to.isoformat(), "amendment_id": str(version.pk)})
+                new_predecessor_end = version.valid_from - dt.timedelta(days=1)
 
     # No other version in force for the same site may overlap (one tariff per service/site and date).
     others = (
-        ContractVersion.objects.select_for_update()
+        ContractVersion.objects
         .filter(organization=version.organization, contract__site_id=version.contract.site_id,
                 status__in=ContractVersion.IN_FORCE)
         .exclude(pk=version.pk)
     )
-    clashing = [o for o in others if _overlaps(o.valid_from, o.valid_to, version.valid_from, version.valid_to)]
+    clashing = []
+    for other in others:
+        other_to = new_predecessor_end if predecessor and other.pk == predecessor.pk and new_predecessor_end else other.valid_to
+        if _overlaps(other.valid_from, other_to, version.valid_from, version.valid_to):
+            clashing.append(other)
     if clashing:
         raise DomainError(ErrorCode.CONTRACT_OVERLAP, "Another contract is in force for this site in the period.",
                           fields={"conflicts_with": [str(o.pk) for o in clashing]}, status_code=409)
+
+    # 2) Writes. Claim the site (serialises activations) and the version first.
+    claim(site)
+    claim(version)
+    if new_predecessor_end is not None:
+        predecessor = lock_row(ContractVersion, predecessor.pk)
+        predecessor.valid_to = new_predecessor_end
+        predecessor.bump_version()
+        predecessor.save()
+        audit.record("contract.version_closed_by_amendment", actor=actor, obj=predecessor,
+                     data={"valid_to": predecessor.valid_to.isoformat(), "amendment_id": str(version.pk)})
 
     version.status = S.ACTIVE
     version.activated_at = timezone.now()
@@ -236,8 +254,7 @@ def activate_version(actor, version: ContractVersion, *, expected_version: int) 
 @transaction.atomic
 def change_status(actor, version: ContractVersion, target: str, *, expected_version: int, reason: str,
                   end_date: dt.date | None = None) -> ContractVersion:
-    version = ContractVersion.objects.select_for_update().get(pk=version.pk)
-    check_version(version, expected_version)
+    version = lock_row(ContractVersion, version.pk, expected_version=expected_version)
     if not reason:
         raise DomainError(ErrorCode.REASON_REQUIRED, "A reason is required.", fields={"reason": ["required"]})
     VERSION_MACHINE.assert_can(version.status, target)
@@ -259,10 +276,11 @@ def change_status(actor, version: ContractVersion, target: str, *, expected_vers
 
 @transaction.atomic
 def create_amendment(actor, contract: Contract) -> ContractVersion:
-    contract = Contract.objects.select_for_update().get(pk=contract.pk)
+    contract = lock_row(Contract, contract.pk)
     base = contract.versions.order_by("-number").first()
     if base.status not in ContractVersion.IN_FORCE:
         raise DomainError(ErrorCode.INVALID_TRANSITION, "Only a version in force can be amended.", status_code=409)
+    claim(contract)
     new = ContractVersion.objects.create(
         organization=contract.organization, contract=contract, number=base.number + 1, amends=base,
         owner=base.owner, valid_from=None, valid_to=base.valid_to, minimum_charge=base.minimum_charge,
@@ -284,8 +302,9 @@ def create_amendment(actor, contract: Contract) -> ContractVersion:
 
 @transaction.atomic
 def attach_document(actor, version: ContractVersion, document, kind: str) -> ContractAttachment:
-    version = ContractVersion.objects.select_for_update().get(pk=version.pk)
+    version = lock_row(ContractVersion, version.pk)
     ensure_editable(version)
+    claim(version)
     att = ContractAttachment.objects.create(organization=version.organization, contract_version=version,
                                             document=document, kind=kind)
     version.bump_version()

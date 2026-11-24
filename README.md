@@ -2,7 +2,7 @@
 
 ERP for hotel-services outsourcing (Daphne Solutions), built from
 [`specifiche_software_hospitality.md`](specifiche_software_hospitality.md).
-It is a modular monolith: Django, Django REST Framework and PostgreSQL.
+It is a modular monolith: Django 5.2, Django REST Framework and PostgreSQL. It can also be deployed on **Cloudflare Python Workers with D1 as the database and R2 for documents**. See [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
 
 This first iteration covers **Sprint 1** of the roadmap (§13): tenants and auth, clients and sites, the service catalog, contracts and price lists, and orders. It also includes the platform pieces the rest of the spec builds on (audit, outbox, idempotency, optimistic concurrency, error contract) and the capacity forecast (PLN-01).
 
@@ -24,6 +24,14 @@ python manage.py runserver
 
 `DATABASE_URL` defaults to `postgres://hospitality:hospitality@localhost:5432/hospitality`.
 
+| Variable | Values |
+|---|---|
+| `DB_ENGINE` | `postgres` (default), `sqlite`, `d1` (Cloudflare binding), `d1-emulation` (tests) |
+| `DOCUMENT_STORAGE` | `local` (default), `r2-binding` (Workers), `r2-s3` (R2 via S3 API), `memory` |
+| `HOSPITALITY_RUNTIME` | `server` (default) or `cloudflare` |
+
+Cloudflare: `npm install && npm run dev` runs the Worker locally (Miniflare D1 and R2); `npm run deploy` publishes it.
+
 ## Layout
 
 | App | Responsibility |
@@ -35,6 +43,8 @@ python manage.py runserver
 | `apps.contracts` | Contract, ContractVersion, attachments, RateCardLine, rate resolution, activation and amendments |
 | `apps.orders` | ServiceOrder/OrderLine, lifecycle, cutoff, change requests with penalties |
 | `apps.planning` | Capacity estimate (PLN-01) |
+
+Concurrency goes through `apps.core.db` (`lock_row` / `claim`). On PostgreSQL that means row locks; on D1, which has no transactions, it means a compare-and-swap on `version`.
 
 ## Implemented spec items
 
@@ -63,7 +73,7 @@ Acceptance tests from §12 that are covered: hotel A cannot read hotel B's order
 
 ## Not yet implemented (next sprints)
 
-- **Sprint 1 leftovers:** OIDC/MFA (session auth only today), PostgreSQL RLS as a second layer of defence, S3/R2 document storage adapter with signed URLs, a dedicated recurring-order feature.
+- **Sprint 1 leftovers:** OIDC/MFA (session auth only today), PostgreSQL RLS as a second layer of defence, a dedicated recurring-order feature.
 - **Sprint 2:** workers, availability, shifts and assignments with overlap/qualification checks, call notices for on-call workers (PLN-02..04), the HR rules engine, the worker PWA (Next.js).
 - **Sprint 3+:** attendance, checklists and QA, service acceptance (QA-03), costing, payroll export, pre-invoices and invoicing adapters (SDI), credit management, reports and cash forecast.
 

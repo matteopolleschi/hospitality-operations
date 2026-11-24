@@ -6,7 +6,8 @@ from rest_framework.response import Response
 from apps.access.api import TenantViewSet
 from apps.access.roles import INTERNAL_ROLES, Role
 from apps.core import audit
-from apps.core.versioning import check_version, require_version
+from apps.core.db import lock_row
+from apps.core.versioning import require_version
 
 from .models import SLA, Service, ServiceVariant
 from .serializers import ServiceSerializer, ServiceVariantSerializer, SLASerializer
@@ -38,8 +39,7 @@ class ServiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
 
     @transaction.atomic
     def perform_update(self, serializer):
-        locked = Service.objects.select_for_update().get(pk=serializer.instance.pk)
-        check_version(locked, require_version(self.request))
+        locked = lock_row(Service, serializer.instance.pk, expected_version=require_version(self.request))
         serializer.instance = locked
         service = serializer.save()
         audit.record("service.updated", actor=self.actor, obj=service, data={"fields": sorted(self.request.data.keys())})

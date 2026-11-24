@@ -7,6 +7,11 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # postgres: production default; sqlite: D1's SQL dialect; d1-emulation: D1 semantics (no transactions).
+        db: [postgres, sqlite, d1-emulation]
     services:
       postgres:
         image: postgres:16
@@ -21,7 +26,9 @@ jobs:
       run:
         working-directory: backend
     env:
+      DB_ENGINE: ${{ matrix.db }}
       DATABASE_URL: postgres://hospitality:hospitality@localhost:5432/hospitality
+      SQLITE_PATH: /tmp/hospitality-test.sqlite3
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,6 +38,24 @@ jobs:
       - run: ruff check --select F,E9,B --ignore B904 apps config conftest.py
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py migrate
-      - run: python manage.py migrate core 0001 && python manage.py migrate  # reversible trigger migration
+      - run: python manage.py migrate core 0001 && python manage.py migrate  # reversible trigger migrations
       - run: python -m pytest --create-db
-      - run: python manage.py spectacular --file openapi.yaml --validate
+      - if: matrix.db == 'postgres'
+        run: python manage.py spectacular --file openapi.yaml --validate
+
+  cloudflare-bundle:
+    # Builds the Python Worker bundle (no deploy): vendoring + static assets.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r backend/requirements.txt
+      - run: npm ci --ignore-scripts
+      - run: uv run pywrangler sync
+      - run: cd backend && WORKERS_CI=1 HOSPITALITY_RUNTIME=cloudflare python manage.py collectstatic --noinput

@@ -44,7 +44,18 @@ class VersionedModel(TenantModel):
         abstract = True
 
     def bump_version(self):
+        # Already claimed via compare-and-swap (D1) with this increment: absorb it.
+        if getattr(self, "_cas_absorb", False) and getattr(self, "_cas_claimed_version", None) == self.version:
+            self._cas_absorb = False
+            return
         self.version += 1
+
+    def save(self, *args, **kwargs):
+        from .db import claim
+
+        if getattr(self, "_cas_version", None) is not None:
+            claim(self)
+        super().save(*args, **kwargs)
 
 
 # --------------------------------------------------------------------------- audit
@@ -108,6 +119,7 @@ class OutboxEvent(TenantModel):
 
     class Status(models.TextChoices):
         PENDING = "pending"
+        PROCESSING = "processing"  # leased by a worker until available_at
         DONE = "done"
         FAILED = "failed"
 

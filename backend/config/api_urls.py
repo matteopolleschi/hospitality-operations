@@ -3,7 +3,11 @@ from rest_framework.routers import DefaultRouter
 
 from apps.access.views import me
 from apps.catalog.views import ServiceViewSet
-from apps.contracts.views import ContractVersionViewSet, ContractViewSet, RateCardLineViewSet
+from apps.contracts.views import (
+    ContractVersionViewSet,
+    ContractViewSet,
+    RateCardLineViewSet,
+)
 from apps.core.views import AuditEventViewSet, DocumentViewSet
 from apps.crm.views import ClientViewSet, LeadViewSet, QuoteViewSet, SiteViewSet
 from apps.orders.views import ChangeRequestViewSet, ServiceOrderViewSet

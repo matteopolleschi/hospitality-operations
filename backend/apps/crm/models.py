@@ -1,6 +1,5 @@
-from decimal import Decimal
-
 import uuid
+from decimal import Decimal
 from zoneinfo import available_timezones
 
 from django.conf import settings

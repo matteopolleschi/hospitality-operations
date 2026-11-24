@@ -1,5 +1,3 @@
-import uuid
-
 from rest_framework import serializers
 
 from .models import AuditEvent, Document
@@ -16,11 +14,13 @@ class AuditEventSerializer(serializers.ModelSerializer):
 class DocumentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Document
-        fields = ["id", "storage_key", "filename", "content_type", "size_bytes", "sha256", "classification",
-                  "retention_category", "created_at"]
-        read_only_fields = ["storage_key"]
+        fields = ["id", "filename", "content_type", "size_bytes", "sha256", "classification", "retention_category",
+                  "created_at"]
+        read_only_fields = fields
 
-    def create(self, validated_data):
-        org = validated_data["organization"]
-        validated_data["storage_key"] = f"org/{org.pk}/documents/{uuid.uuid4()}"
-        return super().create(validated_data)
+
+class DocumentUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    classification = serializers.ChoiceField(choices=Document.Classification.choices,
+                                             default=Document.Classification.CONFIDENTIAL)
+    retention_category = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)

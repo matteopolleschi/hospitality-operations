@@ -4,10 +4,9 @@ Configuration is read from environment variables so the same code runs in
 local development, CI and an EU-hosted production environment.
 """
 
+import importlib.util
 import os
 from pathlib import Path
-
-import dj_database_url
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -15,6 +14,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 def env_bool(name: str, default: bool = False) -> bool:
     return os.environ.get(name, str(default)).lower() in {"1", "true", "yes", "on"}
 
+
+# "server" (gunicorn/container, PostgreSQL) or "cloudflare" (Python Worker, D1 + R2 bindings).
+RUNTIME = os.environ.get("HOSPITALITY_RUNTIME", "server")
+ON_CLOUDFLARE = RUNTIME == "cloudflare"
+# Cloudflare's build step (collectstatic) runs without a database.
+WORKERS_CI = os.environ.get("WORKERS_CI") == "1"
 
 DEBUG = env_bool("DJANGO_DEBUG", False)
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-insecure-key-change-me")
@@ -32,7 +37,6 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
-    "drf_spectacular",
     "apps.core",
     "apps.crm",
     "apps.catalog",
@@ -41,6 +45,11 @@ INSTALLED_APPS = [
     "apps.orders",
     "apps.planning",
 ]
+
+# OpenAPI generation is optional (not bundled in the Python Worker).
+HAS_SPECTACULAR = importlib.util.find_spec("drf_spectacular") is not None
+if HAS_SPECTACULAR:
+    INSTALLED_APPS.append("drf_spectacular")
 
 MIDDLEWARE = [
     "apps.core.middleware.CorrelationIdMiddleware",
@@ -71,13 +80,41 @@ TEMPLATES = [
     },
 ]
 
-DATABASES = {
-    "default": dj_database_url.config(
-        env="DATABASE_URL",
-        default="postgres://hospitality:hospitality@localhost:5432/hospitality",
-        conn_max_age=60,
-    )
-}
+# --------------------------------------------------------------------- database
+# DB_ENGINE: "postgres" (default, via DATABASE_URL), "sqlite", "d1" (Cloudflare
+# binding, Python Workers only) or "d1-emulation" (SQLite with D1 semantics, tests).
+DB_ENGINE = os.environ.get("DB_ENGINE", "d1" if ON_CLOUDFLARE else "postgres")
+
+if WORKERS_CI:
+    DATABASES = {}
+elif DB_ENGINE == "d1":
+    DATABASES = {
+        "default": {
+            "ENGINE": "django_cf.db.backends.d1",
+            "CLOUDFLARE_BINDING": os.environ.get("D1_BINDING", "DB"),
+        }
+    }
+elif DB_ENGINE in {"sqlite", "d1-emulation"}:
+    DATABASES = {
+        "default": {
+            "ENGINE": "apps.core.db_backends.d1_emulation" if DB_ENGINE == "d1-emulation" else "django.db.backends.sqlite3",
+            "NAME": os.environ.get("SQLITE_PATH", str(BASE_DIR / "db.sqlite3")),
+        }
+    }
+else:
+    import dj_database_url
+
+    DATABASES = {
+        "default": dj_database_url.config(
+            env="DATABASE_URL",
+            default="postgres://hospitality:hospitality@localhost:5432/hospitality",
+            conn_max_age=60,
+        )
+    }
+
+# The audit append-only trigger blocks DELETE, which the D1-emulation test
+# backend needs for flushing between tests.
+AUDIT_DB_TRIGGER = env_bool("AUDIT_DB_TRIGGER", DB_ENGINE != "d1-emulation")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -95,8 +132,57 @@ USE_I18N = True
 USE_TZ = True
 DEFAULT_SITE_TIMEZONE = "Europe/Rome"
 
-STATIC_URL = "static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+STATIC_URL = "/static/"
+# On Cloudflare, static files are collected outside backend/ (so they are not
+# bundled as Python modules) and served by Workers Static Assets from ./staticfiles.
+STATIC_ROOT = (BASE_DIR.parent if (ON_CLOUDFLARE or WORKERS_CI) else BASE_DIR) / "staticfiles" / "static"
+
+# -------------------------------------------------------------------- documents
+# Documents are private: they are never served from a public bucket URL but
+# streamed through an authorised API view (GET /api/v1/documents/{id}/download).
+DOCUMENT_STORAGE = os.environ.get(
+    "DOCUMENT_STORAGE", "r2-binding" if ON_CLOUDFLARE else ("r2-s3" if os.environ.get("R2_BUCKET") else "local")
+)
+if DOCUMENT_STORAGE == "r2-binding":
+    _documents = {
+        "BACKEND": "django_cf.storage.R2Storage",
+        "OPTIONS": {"binding": os.environ.get("R2_BINDING", "DOCUMENTS"), "location": "", "allow_overwrite": False},
+    }
+elif DOCUMENT_STORAGE == "r2-s3":
+    # R2 through its S3-compatible API (container / VM deployments). Requires django-storages + boto3.
+    _documents = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": os.environ["R2_BUCKET"],
+            "endpoint_url": os.environ.get(
+                "R2_ENDPOINT_URL", f"https://{os.environ.get('R2_ACCOUNT_ID', '')}.r2.cloudflarestorage.com"
+            ),
+            "access_key": os.environ.get("R2_ACCESS_KEY_ID"),
+            "secret_key": os.environ.get("R2_SECRET_ACCESS_KEY"),
+            "region_name": "auto",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "file_overwrite": False,
+            "querystring_auth": True,
+            "querystring_expire": 300,  # short-lived signed URLs (§11)
+        },
+    }
+elif DOCUMENT_STORAGE == "memory":
+    _documents = {"BACKEND": "django.core.files.storage.InMemoryStorage"}
+else:
+    _documents = {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {"location": os.environ.get("DOCUMENT_ROOT", str(BASE_DIR / "private_documents"))},
+    }
+STORAGES = {
+    "default": _documents,
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+DOCUMENT_MAX_BYTES = int(os.environ.get("DOCUMENT_MAX_BYTES", str(20 * 1024 * 1024)))
+
+# Token for the one-off operations endpoints (/ops/migrate, /ops/bootstrap) used
+# on Cloudflare, where there is no shell to run manage.py. Disabled when empty.
+OPS_TOKEN = os.environ.get("OPS_TOKEN", "")
 
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
@@ -111,7 +197,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.DefaultCursorPagination",
     "PAGE_SIZE": 50,
     "EXCEPTION_HANDLER": "apps.core.errors.exception_handler",
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema" if HAS_SPECTACULAR else "rest_framework.schemas.openapi.AutoSchema",
     "COERCE_DECIMAL_TO_STRING": True,
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
 }

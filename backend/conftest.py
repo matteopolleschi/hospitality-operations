@@ -9,7 +9,12 @@ from rest_framework.test import APIClient
 from apps.access.models import Membership
 from apps.access.roles import Role
 from apps.catalog.models import Service, ServiceVariant
-from apps.contracts.models import Contract, ContractAttachment, ContractVersion, RateCardLine
+from apps.contracts.models import (
+    Contract,
+    ContractAttachment,
+    ContractVersion,
+    RateCardLine,
+)
 from apps.core.models import Document, Organization
 from apps.crm.models import Client, Site
 
@@ -66,6 +71,12 @@ class World:
         client = APIClient()
         client.force_authenticate(self.users[username])
         return client
+
+
+@pytest.fixture(autouse=True)
+def _memory_document_storage(settings):
+    settings.STORAGES = {**settings.STORAGES, "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"}}
+    settings.DOCUMENT_STORAGE = "memory"
 
 
 @pytest.fixture

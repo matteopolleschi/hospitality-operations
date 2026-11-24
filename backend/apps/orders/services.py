@@ -6,10 +6,10 @@ from django.utils import timezone
 
 from apps.contracts.services import resolve_rate
 from apps.core import audit, outbox
+from apps.core.db import claim, lock_row
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.state import StateMachine
 from apps.core.timeutils import local_datetime
-from apps.core.versioning import check_version
 
 from .models import ChangeRequest, OrderLine, ServiceOrder
 
@@ -60,27 +60,37 @@ def cutoff_at(order: ServiceOrder, contract_version=None) -> dt.datetime:
     return start_of_day - dt.timedelta(hours=hours)
 
 
-def _snapshot_rates(order: ServiceOrder) -> None:
+def _resolve(organization, site, service_date, specs):
+    """Resolve the contract rate of each (service, variant) spec, raising before any write."""
     contract_version = None
-    errors = {}
-    for line in order.lines.filter(status=OrderLine.Status.ACTIVE).select_related("service"):
+    resolved, errors = [], {}
+    for spec in specs:
+        service, variant = spec["service"], spec.get("variant", "")
         try:
-            cv, rate = resolve_rate(order.organization, order.site, line.service, line.variant, order.service_date)
+            cv, rate = resolve_rate(organization, site, service, variant, service_date)
         except DomainError as exc:
             if exc.code == ErrorCode.CONTRACT_INACTIVE:
                 raise
-            errors.setdefault(f"lines.{line.service.code}", []).append(exc.detail)
+            errors.setdefault(f"lines.{service.code}", []).append(exc.detail)
             continue
         contract_version = cv
-        line.rate_line = rate
-        line.unit_price = rate.amount
-        line.vat_rule = rate.vat_rule
-        line.standard_minutes = line.service.minutes_for(line.variant)
-        line.save(update_fields=["rate_line", "unit_price", "vat_rule", "standard_minutes", "updated_at"])
+        resolved.append((spec, rate, service.minutes_for(variant)))
     if errors:
         raise DomainError(ErrorCode.RATE_NOT_FOUND, "Some lines have no contractual rate.", fields=errors,
                           status_code=422)
-    order.contract_version = contract_version
+    return contract_version, resolved
+
+
+def _snapshot_rates(order: ServiceOrder) -> None:
+    lines = list(order.lines.filter(status=OrderLine.Status.ACTIVE).select_related("service"))
+    cv, resolved = _resolve(order.organization, order.site, order.service_date,
+                            [{"service": l.service, "variant": l.variant, "line": l} for l in lines])
+    claim(order)
+    for spec, rate, minutes in resolved:
+        line = spec["line"]
+        line.rate_line, line.unit_price, line.vat_rule, line.standard_minutes = rate, rate.amount, rate.vat_rule, minutes
+        line.save(update_fields=["rate_line", "unit_price", "vat_rule", "standard_minutes", "updated_at"])
+    order.contract_version = cv
 
 
 def _transition(actor, order: ServiceOrder, target: str, *, reason: str = "") -> None:
@@ -97,18 +107,21 @@ def _transition(actor, order: ServiceOrder, target: str, *, reason: str = "") ->
 
 @transaction.atomic
 def create_order(actor, *, site, service_date, lines: list[dict], submit: bool = True, **fields) -> ServiceOrder:
+    # Validate date, contract and rates before writing anything (D1 has no rollback).
+    if submit and service_date < timezone.localdate():
+        raise DomainError(ErrorCode.VALIDATION_ERROR, "service_date is in the past.", fields={"service_date": ["past"]})
+    cv, resolved = _resolve(actor.organization, site, service_date, lines)
     order = ServiceOrder.objects.create(
         organization=actor.organization, client=site.client, site=site, service_date=service_date,
-        created_by=actor.user, **fields,
+        created_by=actor.user, contract_version=cv, **fields,
     )
-    for line in lines:
-        OrderLine.objects.create(organization=actor.organization, order=order, **line)
-    # Validate the contract and rates immediately so the hotel gets a clear error.
-    _snapshot_rates(order)
-    order.save()
+    for spec, rate, minutes in resolved:
+        OrderLine.objects.create(organization=actor.organization, order=order, rate_line=rate, unit_price=rate.amount,
+                                 vat_rule=rate.vat_rule, standard_minutes=minutes, **spec)
     audit.record("order.created", actor=actor, obj=order, data={"lines": len(lines)})
     if submit:
-        _submit(actor, order)
+        order.submitted_at = timezone.now()
+        _transition(actor, order, S.SUBMITTED)
     return order
 
 
@@ -122,8 +135,7 @@ def _submit(actor, order):
 
 @transaction.atomic
 def submit_order(actor, order: ServiceOrder, *, expected_version: int) -> ServiceOrder:
-    order = ServiceOrder.objects.select_for_update(of=("self",)).select_related("site").get(pk=order.pk)
-    check_version(order, expected_version)
+    order = lock_row(ServiceOrder, order.pk, expected_version=expected_version, select_related=("site",))
     ORDER_MACHINE.assert_can(order.status, S.SUBMITTED)
     _submit(actor, order)
     return order
@@ -131,8 +143,7 @@ def submit_order(actor, order: ServiceOrder, *, expected_version: int) -> Servic
 
 @transaction.atomic
 def accept_order(actor, order: ServiceOrder, *, expected_version: int) -> ServiceOrder:
-    order = ServiceOrder.objects.select_for_update(of=("self",)).select_related("site").get(pk=order.pk)
-    check_version(order, expected_version)
+    order = lock_row(ServiceOrder, order.pk, expected_version=expected_version, select_related=("site",))
     ORDER_MACHINE.assert_can(order.status, S.ACCEPTED)
     _snapshot_rates(order)  # contract may have been suspended since submission
     order.accepted_at = timezone.now()
@@ -145,16 +156,14 @@ def accept_order(actor, order: ServiceOrder, *, expected_version: int) -> Servic
 def reject_order(actor, order: ServiceOrder, *, expected_version: int, reason: str) -> ServiceOrder:
     if not reason:
         raise DomainError(ErrorCode.REASON_REQUIRED, "A reason is required.", fields={"reason": ["required"]})
-    order = ServiceOrder.objects.select_for_update(of=("self",)).get(pk=order.pk)
-    check_version(order, expected_version)
+    order = lock_row(ServiceOrder, order.pk, expected_version=expected_version)
     _transition(actor, order, S.REJECTED, reason=reason)
     return order
 
 
 @transaction.atomic
 def cancel_order(actor, order: ServiceOrder, *, expected_version: int, reason: str, now=None) -> ServiceOrder:
-    order = ServiceOrder.objects.select_for_update(of=("self",)).select_related("site", "contract_version").get(pk=order.pk)
-    check_version(order, expected_version)
+    order = lock_row(ServiceOrder, order.pk, expected_version=expected_version, select_related=("site", "contract_version",))
     now = now or timezone.now()
     if actor.is_hotel and order.status != S.DRAFT and now >= cutoff_at(order):
         raise DomainError(ErrorCode.CUTOFF_PASSED, "Cutoff passed: submit a cancellation change request.",
@@ -220,7 +229,7 @@ def _apply(actor, order: ServiceOrder, cr: ChangeRequest) -> None:
 
 @transaction.atomic
 def request_change(actor, order: ServiceOrder, *, kind: str, changes: list[dict], reason: str, now=None) -> ChangeRequest:
-    order = ServiceOrder.objects.select_for_update(of=("self",)).select_related("site", "contract_version").get(pk=order.pk)
+    order = lock_row(ServiceOrder, order.pk, select_related=("site", "contract_version",))
     if order.status not in CHANGEABLE:
         raise DomainError(ErrorCode.INVALID_TRANSITION, f"Order in status {order.status} cannot be changed.",
                           status_code=409)
@@ -231,6 +240,7 @@ def request_change(actor, order: ServiceOrder, *, kind: str, changes: list[dict]
     if late and not reason.strip():
         raise DomainError(ErrorCode.REASON_REQUIRED, "After cutoff a motivated request is required.",
                           fields={"reason": ["required after cutoff"]})
+    claim(order)
     cr = ChangeRequest.objects.create(
         organization=order.organization, order=order, kind=kind, changes=parsed, reason=reason,
         status=ChangeRequest.Status.PENDING if late else ChangeRequest.Status.APPLIED,
@@ -247,19 +257,20 @@ def request_change(actor, order: ServiceOrder, *, kind: str, changes: list[dict]
 
 @transaction.atomic
 def decide_change(actor, cr: ChangeRequest, *, approve: bool, expected_version: int, reason: str = "") -> ChangeRequest:
-    cr = ChangeRequest.objects.select_for_update().get(pk=cr.pk)
-    check_version(cr, expected_version)
+    cr = lock_row(ChangeRequest, cr.pk, expected_version=expected_version)
     if cr.status != ChangeRequest.Status.PENDING:
         raise DomainError(ErrorCode.INVALID_TRANSITION, f"Change request is {cr.status}.", status_code=409)
     if not approve and not reason:
         raise DomainError(ErrorCode.REASON_REQUIRED, "A reason is required to reject.", fields={"reason": ["required"]})
-    order = ServiceOrder.objects.select_for_update(of=("self",)).select_related("site", "contract_version").get(pk=cr.order_id)
+    order = lock_row(ServiceOrder, cr.order_id, select_related=("site", "contract_version",))
     cr.decided_by = actor.user
     cr.decided_at = timezone.now()
     cr.decision_reason = reason
     if approve:
         if order.status not in CHANGEABLE:
             raise DomainError(ErrorCode.INVALID_TRANSITION, f"Order is now {order.status}.", status_code=409)
+        claim(cr)
+        claim(order)
         cr.penalty_amount = compute_penalty(order, cr.changes)
         cr.status = ChangeRequest.Status.APPROVED
         _apply(actor, order, cr)

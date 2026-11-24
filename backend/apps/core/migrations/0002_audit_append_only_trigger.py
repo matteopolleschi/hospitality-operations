@@ -27,5 +27,6 @@ def backward(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    atomic = False  # DDL via RunPython: required on D1 (no transactional DDL)
     dependencies = [("core", "0001_initial")]
     operations = [migrations.RunPython(forward, backward)]

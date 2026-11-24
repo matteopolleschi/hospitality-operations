@@ -10,8 +10,12 @@ from apps.core.versioning import require_version
 
 from . import services
 from .models import ChangeRequest, ServiceOrder
-from .serializers import (ChangeRequestInputSerializer, ChangeRequestSerializer, OrderCreateSerializer,
-                          ServiceOrderSerializer)
+from .serializers import (
+    ChangeRequestInputSerializer,
+    ChangeRequestSerializer,
+    OrderCreateSerializer,
+    ServiceOrderSerializer,
+)
 
 MANAGERS = {Role.ADMIN, Role.COORDINATOR}
 READERS = MANAGERS | {Role.HOTEL, Role.SALES, Role.FINANCE, Role.TEAM_LEAD}

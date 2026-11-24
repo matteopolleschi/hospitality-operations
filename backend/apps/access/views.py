@@ -1,7 +1,7 @@
-from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+
+from apps.core.schema import OpenApiTypes, extend_schema
 
 from .actor import resolve_actor
 from .models import Membership

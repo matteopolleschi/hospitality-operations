@@ -9,7 +9,6 @@ import uuid
 from datetime import timedelta
 from typing import Callable
 
-from django.db import transaction
 from django.utils import timezone
 
 from .context import get_correlation_id
@@ -44,29 +43,44 @@ def emit(event_type: str, *, aggregate, payload: dict | None = None, idempotency
     )
 
 
+LEASE = timedelta(minutes=5)
+
+
+def _claim(event_id, now) -> bool:
+    """Lease an event with a single atomic UPDATE (works without transactions, e.g. D1)."""
+    return OutboxEvent.objects.filter(
+        pk=event_id, status__in=[OutboxEvent.Status.PENDING, OutboxEvent.Status.PROCESSING], available_at__lte=now,
+    ).update(status=OutboxEvent.Status.PROCESSING, available_at=now + LEASE) == 1
+
+
 def process_pending(batch_size: int = 100) -> int:
+    """Deliver due events. Expired leases (crashed worker) are picked up again."""
+    now = timezone.now()
+    candidates = list(
+        OutboxEvent.objects.filter(
+            status__in=[OutboxEvent.Status.PENDING, OutboxEvent.Status.PROCESSING], available_at__lte=now,
+        ).order_by("available_at").values_list("pk", flat=True)[:batch_size]
+    )
     processed = 0
-    with transaction.atomic():
-        events = list(
-            OutboxEvent.objects.select_for_update(skip_locked=True)
-            .filter(status=OutboxEvent.Status.PENDING, available_at__lte=timezone.now())
-            .order_by("available_at")[:batch_size]
-        )
-        for event in events:
-            try:
-                for handler in _handlers.get(event.event_type, []):
-                    handler(event)
-            except Exception as exc:  # noqa: BLE001 - adapters may fail arbitrarily
-                event.retry_count += 1
-                event.last_error = repr(exc)[:2000]
-                if event.retry_count >= MAX_RETRIES:
-                    event.status = OutboxEvent.Status.FAILED
-                else:
-                    event.available_at = timezone.now() + timedelta(seconds=30 * 2**event.retry_count)
-                logger.warning("Outbox event %s failed (%s)", event.pk, exc)
+    for event_id in candidates:
+        if not _claim(event_id, now):
+            continue  # another worker got it
+        event = OutboxEvent.objects.get(pk=event_id)
+        try:
+            for handler in _handlers.get(event.event_type, []):
+                handler(event)
+        except Exception as exc:  # noqa: BLE001 - adapters may fail arbitrarily
+            event.retry_count += 1
+            event.last_error = repr(exc)[:2000]
+            if event.retry_count >= MAX_RETRIES:
+                event.status = OutboxEvent.Status.FAILED
             else:
-                event.status = OutboxEvent.Status.DONE
-                event.processed_at = timezone.now()
-            event.save(update_fields=["status", "retry_count", "last_error", "available_at", "processed_at", "updated_at"])
-            processed += 1
+                event.status = OutboxEvent.Status.PENDING
+                event.available_at = timezone.now() + timedelta(seconds=30 * 2**event.retry_count)
+            logger.warning("Outbox event %s failed (%s)", event.pk, exc)
+        else:
+            event.status = OutboxEvent.Status.DONE
+            event.processed_at = timezone.now()
+        event.save(update_fields=["status", "retry_count", "last_error", "available_at", "processed_at", "updated_at"])
+        processed += 1
     return processed

@@ -1,0 +1,14 @@
+{
+  "name": "hospitality-operations",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "sync": "uv pip install --system workers-py --upgrade && uv run pywrangler sync",
+    "dev": "uv run pywrangler dev",
+    "deploy": "npm run sync && uv run pywrangler deploy",
+    "ops:migrate": "curl -fsS -X POST -H \"Authorization: Bearer $OPS_TOKEN\" \"$WORKER_URL/ops/migrate\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.71.0"
+  }
+}

@@ -5,13 +5,18 @@ from rest_framework.response import Response
 from apps.access.api import TenantViewSet
 from apps.access.roles import Role
 from apps.core import audit
+from apps.core.db import lock_row
 from apps.core.idempotency import idempotent
 from apps.core.versioning import require_version
 
 from . import services
 from .models import Contract, ContractVersion, RateCardLine
-from .serializers import (AttachmentSerializer, ContractSerializer, ContractVersionSerializer,
-                          RateCardLineSerializer)
+from .serializers import (
+    AttachmentSerializer,
+    ContractSerializer,
+    ContractVersionSerializer,
+    RateCardLineSerializer,
+)
 
 READERS = {Role.ADMIN, Role.SALES, Role.COORDINATOR, Role.FINANCE, Role.HOTEL}
 MANAGERS = {Role.ADMIN, Role.SALES}
@@ -69,18 +74,23 @@ class ContractVersionViewSet(mixins.RetrieveModelMixin, mixins.UpdateModelMixin,
     def update(self, request, *args, **kwargs):
         from django.db import transaction
 
-        from apps.core.versioning import check_version
-
         partial = kwargs.pop("partial", False)
         with transaction.atomic():
-            version = ContractVersion.objects.select_for_update().get(pk=self.get_object().pk)
-            check_version(version, require_version(request))
-            services.ensure_editable(version)
-            serializer = self.get_serializer(version, data=request.data, partial=partial)
+            current = self.get_object()
+            services.ensure_editable(current)
+            serializer = self.get_serializer(current, data=request.data, partial=partial)
             serializer.is_valid(raise_exception=True)
-            version = serializer.save(version=version.version + 1)
-            for line in version.rate_lines.all():
-                services._check_line_within_version(version, line)
+            # Validate the new bounds against existing rates before any write (no rollback on D1).
+            preview = ContractVersion(**{f.attname: getattr(current, f.attname) for f in ContractVersion._meta.concrete_fields})
+            for k, v in serializer.validated_data.items():
+                setattr(preview, k, v)
+            for line in current.rate_lines.all():
+                services._check_line_within_version(preview, line)
+            version = lock_row(ContractVersion, current.pk, expected_version=require_version(request))
+            services.ensure_editable(version)
+            serializer.instance = version
+            version.bump_version()
+            version = serializer.save(version=version.version)
             audit.record("contract.version_updated", actor=self.actor, obj=version,
                          data={"fields": sorted(request.data.keys())})
         return self._out(version)

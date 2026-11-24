@@ -2,6 +2,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
 from apps.contracts.models import ContractVersion, RateCardLine
@@ -40,7 +41,8 @@ def test_full_activation_flow_and_immutability(world):
     res = api.post(f"/api/v1/contract-versions/{vid}/rate-lines",
                    {"service": str(world.checkout.pk), "amount": "19.00", "vat_rule": "IVA22"}, format="json")
     assert res.status_code == 201, res.json()
-    doc = api.post("/api/v1/documents", {"filename": "sla.pdf", "classification": "confidential"}, format="json").json()
+    upload = SimpleUploadedFile("sla.pdf", b"%PDF-1.4 sla", content_type="application/pdf")
+    doc = api.post("/api/v1/documents", {"file": upload, "classification": "confidential"}, format="multipart").json()
     assert api.post(f"/api/v1/contract-versions/{vid}/attachments", {"document": doc["id"], "kind": "sla"},
                     format="json").status_code == 201
     current = api.get(f"/api/v1/contract-versions/{vid}").json()

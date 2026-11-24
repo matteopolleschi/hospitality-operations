@@ -1,9 +1,9 @@
-from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.access.api import TenantRelatedField
 from apps.catalog.models import Service, ServiceVariant
 from apps.core.models import Document
+from apps.core.schema import extend_schema_field
 from apps.crm.models import Client, Site
 
 from .models import Contract, ContractAttachment, ContractVersion, RateCardLine

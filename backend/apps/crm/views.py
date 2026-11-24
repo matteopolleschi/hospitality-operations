@@ -6,12 +6,19 @@ from rest_framework.response import Response
 from apps.access.api import TenantViewSet
 from apps.access.roles import Role
 from apps.core import audit
+from apps.core.db import lock_row
 from apps.core.idempotency import idempotent
-from apps.core.versioning import check_version, require_version
+from apps.core.versioning import require_version
 
 from . import services
 from .models import Client, Lead, Quote, Site
-from .serializers import ClientSerializer, HotelClientSerializer, LeadSerializer, QuoteSerializer, SiteSerializer
+from .serializers import (
+    ClientSerializer,
+    HotelClientSerializer,
+    LeadSerializer,
+    QuoteSerializer,
+    SiteSerializer,
+)
 
 CRM_WRITERS = {Role.ADMIN, Role.SALES}
 OPS_READERS = {Role.ADMIN, Role.SALES, Role.COORDINATOR, Role.FINANCE, Role.TEAM_LEAD, Role.HR}
@@ -23,10 +30,10 @@ class VersionedUpdateMixin(mixins.UpdateModelMixin):
     @transaction.atomic
     def perform_update(self, serializer):
         model = serializer.instance.__class__
-        locked = model.objects.select_for_update().get(pk=serializer.instance.pk)
-        check_version(locked, require_version(self.request))
+        locked = lock_row(model, serializer.instance.pk, expected_version=require_version(self.request))
         serializer.instance = locked
-        obj = serializer.save(version=locked.version + 1)
+        locked.bump_version()
+        obj = serializer.save(version=locked.version)
         audit.record(self.audit_event, actor=self.actor, obj=obj, data={"fields": sorted(self.request.data.keys())})
 
 
@@ -128,8 +135,7 @@ class QuoteViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Crea
 
     @transaction.atomic
     def perform_update(self, serializer):
-        locked = Quote.objects.select_for_update().get(pk=serializer.instance.pk)
-        check_version(locked, require_version(self.request))
+        locked = lock_row(Quote, serializer.instance.pk, expected_version=require_version(self.request))
         serializer.instance = locked
         quote = serializer.save()
         audit.record("quote.updated", actor=self.actor, obj=quote)

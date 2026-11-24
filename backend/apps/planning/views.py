@@ -1,6 +1,5 @@
-from decimal import Decimal
-
 from dataclasses import asdict
+from decimal import Decimal
 
 from rest_framework import serializers
 from rest_framework.response import Response
