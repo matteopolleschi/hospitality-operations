@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: hospitality
+          POSTGRES_USER: hospitality
+          POSTGRES_PASSWORD: hospitality
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgres://hospitality:hospitality@localhost:5432/hospitality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt ruff
+      - run: ruff check --select F,E9,B --ignore B904 apps config conftest.py
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate
+      - run: python manage.py migrate core 0001 && python manage.py migrate  # reversible trigger migration
+      - run: python -m pytest --create-db
+      - run: python manage.py spectacular --file openapi.yaml --validate
