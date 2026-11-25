@@ -10,7 +10,8 @@
     "directory": "./staticfiles"
   },
   "build": {
-    "command": "cd backend && WORKERS_CI=1 HOSPITALITY_RUNTIME=cloudflare python manage.py collectstatic --noinput"
+    // Django static files + worker PWA (static export) into ./staticfiles, served by Static Assets.
+    "command": "npm run build:assets"
   },
   "python_modules": {
     "exclude": ["**/*.pyc", "**/__pycache__", "**/*.po", "**/*.css", "**/*.js", "**/*.svg", "**/*.png", "**/*.jpg"]

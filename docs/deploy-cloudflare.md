@@ -32,6 +32,8 @@ Deploy. This vendors the Python dependencies from `pyproject.toml` and collects 
 npm run deploy
 ```
 
+`npm run build:assets` also builds the worker PWA into `staticfiles/app`, which serves it at `/app/`.
+
 There is no shell on Workers, so migrations and the first admin go through token-protected endpoints. Both return 404 when `OPS_TOKEN` is unset.
 
 ```bash
@@ -77,6 +79,8 @@ D1 has **no interactive transactions**: each statement commits on its own, so `t
 | Idempotency-Key | unique row inserted in the transaction (duplicates wait) | Placeholder row: a concurrent duplicate gets `409 IDEMPOTENCY_IN_PROGRESS`; failed commands release the key |
 | Outbox delivery | — | Leases claimed with an atomic `UPDATE` (same code on both) |
 | Audit immutability | PL/pgSQL trigger | SQLite triggers (`RAISE(ABORT)`), checked on local D1 |
+| Overlapping shifts for one worker | `FOR UPDATE` on the worker's `ScheduleLock` + exclusion constraint (`btree_gist`) | 30-second lease on `ScheduleLock` (atomic `UPDATE`); a concurrent request gets `409 SCHEDULE_BUSY` |
+| Applying a planning run | single transaction | resumable: the run is `applying` until done, and re-approving completes the missing items (`Shift.planning_item` is unique) |
 
 **Residual risks on D1. Read these before choosing it for production:**
 

@@ -43,6 +43,7 @@ INSTALLED_APPS = [
     "apps.access",
     "apps.contracts",
     "apps.orders",
+    "apps.workforce",
     "apps.planning",
 ]
 
@@ -180,6 +181,8 @@ STORAGES = {
 }
 DOCUMENT_MAX_BYTES = int(os.environ.get("DOCUMENT_MAX_BYTES", str(20 * 1024 * 1024)))
 
+PWA_ROOT = os.environ.get("PWA_ROOT", str(BASE_DIR.parent / "frontend" / "worker-app" / "out"))
+
 # Token for the one-off operations endpoints (/ops/migrate, /ops/bootstrap) used
 # on Cloudflare, where there is no shell to run manage.py. Disabled when empty.
 OPS_TOKEN = os.environ.get("OPS_TOKEN", "")
@@ -200,6 +203,7 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema" if HAS_SPECTACULAR else "rest_framework.schemas.openapi.AutoSchema",
     "COERCE_DECIMAL_TO_STRING": True,
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
+    "DEFAULT_THROTTLE_RATES": {"login": os.environ.get("LOGIN_THROTTLE", "10/min")},
 }
 
 SPECTACULAR_SETTINGS = {

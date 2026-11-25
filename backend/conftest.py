@@ -101,3 +101,66 @@ def order_payload(site, service_date, **extra):
     }
     payload.update(extra)
     return payload
+
+
+# ------------------------------------------------------------------ Sprint 2 crew
+
+from apps.workforce.models import (  # noqa: E402
+    EmploymentContract,
+    Qualification,
+    Worker,
+    WorkerCostVersion,
+    WorkerQualification,
+    WorkRuleSet,
+)
+
+
+class Crew:
+    """Workers for world.site_a with a validated ruleset."""
+
+    def __init__(self, world, n=4):
+        self.world = world
+        org = world.org
+        self.ruleset = WorkRuleSet.objects.create(
+            organization=org, name="CCNL Turismo (test)", max_daily_minutes=600, max_weekly_minutes=2880,
+            min_rest_minutes=660, max_consecutive_days=6, derogable_rules=["MAX_DAILY_MINUTES"],
+            status=WorkRuleSet.Status.VALIDATED, validated_by=world.users["hr"], validated_at=timezone.now(),
+            validation_reference="Parere consulente del lavoro n. 1/2026",
+        )
+        self.safety = Qualification.objects.create(organization=org, code="SAFETY_BASE", name="Sicurezza generale")
+        self.workers = [self.worker(f"W{i:03d}", cost=Decimal("20.00") + i) for i in range(1, n + 1)]
+        self.lead = world.user("team_lead", Role.TEAM_LEAD)
+
+    def worker(self, code, *, contract_type="permanent", cost=Decimal("21.00"), with_user=False, **contract):
+        w = Worker.objects.create(organization=self.world.org, hr_code=code, first_name=f"Nome{code}",
+                                  last_name=f"Cognome{code}", private_phone="+39 333 0000000")
+        defaults = dict(requires_worker_confirmation=False, requires_declared_availability=False,
+                        call_notice_required=False, availability_obligation=True)
+        if contract_type == "intermittent":
+            defaults = dict(requires_worker_confirmation=True, requires_declared_availability=False,
+                            call_notice_required=True, availability_obligation=False)
+        defaults.update(contract)
+        EmploymentContract.objects.create(organization=self.world.org, worker=w, contract_type=contract_type,
+                                          employer_name="Daphne Solutions S.r.l.", ccnl="Turismo",
+                                          start_date=timezone.localdate() - dt.timedelta(days=365),
+                                          ruleset=self.ruleset, **defaults)
+        WorkerCostVersion.objects.create(organization=self.world.org, worker=w, hourly_cost=cost,
+                                         valid_from=timezone.localdate() - dt.timedelta(days=365))
+        WorkerQualification.objects.create(organization=self.world.org, worker=w, qualification=self.safety,
+                                           expires_on=timezone.localdate() + dt.timedelta(days=365))
+        if with_user:
+            w.user = self.world.user(f"user_{code.lower()}", Role.WORKER)
+            w.save()
+        return w
+
+
+@pytest.fixture
+def crew(world):
+    return Crew(world)
+
+
+def aware(day, hhmm, tz="Europe/Rome"):
+    from apps.core.timeutils import local_datetime
+
+    h, m = map(int, hhmm.split(":"))
+    return local_datetime(day, dt.time(h, m), tz)

@@ -43,6 +43,20 @@ jobs:
       - if: matrix.db == 'postgres'
         run: python manage.py spectacular --file openapi.yaml --validate
 
+  worker-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/worker-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
   cloudflare-bundle:
     # Builds the Python Worker bundle (no deploy): vendoring + static assets.
     runs-on: ubuntu-latest

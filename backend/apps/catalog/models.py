@@ -31,6 +31,7 @@ class Service(VersionedModel):
     unit = models.CharField(max_length=16, choices=Unit.choices, default=Unit.ROOM)
     standard_minutes = models.PositiveIntegerField(help_text="Standard execution minutes per unit")
     checklist_template_ref = models.CharField(max_length=100, blank=True)
+    required_qualifications = models.ManyToManyField("workforce.Qualification", blank=True, related_name="services")
     active = models.BooleanField(default=True)
 
     class Meta:

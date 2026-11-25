@@ -74,6 +74,60 @@ class Command(BaseCommand):
                                           filename="sla.pdf", classification=Document.Classification.CONFIDENTIAL)
             ContractAttachment.objects.create(organization=org, contract_version=cv, document=doc,
                                               kind=ContractAttachment.Kind.SLA)
+        self._seed_workforce(org, site, admin)
         self.stdout.write(self.style.SUCCESS(
             f"Demo data ready. Users demo_<role> / password '{DEMO_PASSWORD}'. Organization id: {org.pk}"
         ))
+
+    def _seed_workforce(self, org, site, admin):
+        from apps.planning import scheduling
+        from apps.planning.models import Shift
+        from apps.workforce.models import (
+            EmploymentContract,
+            Qualification,
+            Worker,
+            WorkerQualification,
+            WorkRuleSet,
+        )
+
+        User = get_user_model()
+        ruleset, _ = WorkRuleSet.objects.get_or_create(
+            organization=org, name="CCNL Turismo — DEMO (da validare con consulente)",
+            defaults={"status": WorkRuleSet.Status.VALIDATED, "validated_by": User.objects.get(username="demo_hr"),
+                      "validated_at": timezone.now(), "validation_reference": "DEMO ONLY - not a professional opinion",
+                      "derogable_rules": ["MAX_DAILY_MINUTES"]},
+        )
+        safety, _ = Qualification.objects.get_or_create(organization=org, code="SAFETY_BASE",
+                                                        defaults={"name": "Formazione sicurezza generale"})
+        specs = [("demo_worker", "D001", "Giulia", "Bianchi", "intermittent"),
+                 (None, "D002", "Luca", "Verdi", "permanent"), (None, "D003", "Sara", "Neri", "permanent")]
+        workers = []
+        for username, code, first, last, ctype in specs:
+            worker, created = Worker.objects.get_or_create(
+                organization=org, hr_code=code, defaults={"first_name": first, "last_name": last,
+                                                          "user": User.objects.get(username=username) if username else None})
+            if created:
+                intermittent = ctype == "intermittent"
+                EmploymentContract.objects.create(
+                    organization=org, worker=worker, contract_type=ctype, employer_name=org.legal_name, ccnl="Turismo",
+                    start_date=timezone.localdate() - dt.timedelta(days=90), ruleset=ruleset,
+                    requires_worker_confirmation=intermittent, call_notice_required=intermittent,
+                    availability_obligation=not intermittent)
+                WorkerQualification.objects.create(organization=org, worker=worker, qualification=safety,
+                                                   expires_on=timezone.localdate() + dt.timedelta(days=300))
+            workers.append(worker)
+
+        class Actor:  # seed runs as the demo coordinator
+            user = User.objects.get(username="demo_coordinator")
+            organization = org
+            roles = frozenset({Role.COORDINATOR})
+
+        tomorrow = timezone.localdate() + dt.timedelta(days=1)
+        from apps.core.timeutils import local_datetime
+
+        if not Shift.objects.filter(site=site, service_date=tomorrow).exists():
+            for worker, (start, end) in zip(workers, [("09:00", "13:00"), ("09:00", "15:00"), ("10:00", "16:00")], strict=True):
+                shift = scheduling.create_shift(
+                    Actor, site=site, starts_at=local_datetime(tomorrow, dt.time(*map(int, start.split(":"))), site.timezone),
+                    ends_at=local_datetime(tomorrow, dt.time(*map(int, end.split(":"))), site.timezone))
+                scheduling.assign_worker(Actor, shift, worker, context="seed")

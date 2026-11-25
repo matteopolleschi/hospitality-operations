@@ -6,7 +6,8 @@
     "sync": "uv pip install --system workers-py --upgrade && uv run pywrangler sync",
     "dev": "uv run pywrangler dev",
     "deploy": "npm run sync && uv run pywrangler deploy",
-    "ops:migrate": "curl -fsS -X POST -H \"Authorization: Bearer $OPS_TOKEN\" \"$WORKER_URL/ops/migrate\""
+    "ops:migrate": "curl -fsS -X POST -H \"Authorization: Bearer $OPS_TOKEN\" \"$WORKER_URL/ops/migrate\"",
+    "build:assets": "cd backend && WORKERS_CI=1 HOSPITALITY_RUNTIME=cloudflare python manage.py collectstatic --noinput && cd ../frontend/worker-app && npm ci --no-audit --no-fund && npm run build && rm -rf ../../staticfiles/app && cp -r out ../../staticfiles/app"
   },
   "devDependencies": {
     "wrangler": "^4.71.0"

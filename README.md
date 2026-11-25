@@ -4,7 +4,7 @@ ERP for hotel-services outsourcing (Daphne Solutions), built from
 [`specifiche_software_hospitality.md`](specifiche_software_hospitality.md).
 It is a modular monolith: Django 5.2, Django REST Framework and PostgreSQL. It can also be deployed on **Cloudflare Python Workers with D1 as the database and R2 for documents**. See [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
 
-This first iteration covers **Sprint 1** of the roadmap (§13): tenants and auth, clients and sites, the service catalog, contracts and price lists, and orders. It also includes the platform pieces the rest of the spec builds on (audit, outbox, idempotency, optimistic concurrency, error contract) and the capacity forecast (PLN-01).
+Implemented so far: **Sprint 1** and **Sprint 2** of the roadmap (§13). Sprint 1: tenants and auth, clients and sites, the service catalog, contracts and price lists, and orders. It also includes the platform pieces the rest of the spec builds on (audit, outbox, idempotency, optimistic concurrency, error contract) and the capacity forecast (PLN-01).
 
 ## Quick start
 
@@ -19,6 +19,7 @@ python manage.py runserver
 
 - API: `http://localhost:8000/api/v1/` (log in via `/api-auth/login/`)
 - OpenAPI: `/api/v1/schema/`, Swagger UI: `/api/v1/docs/`
+- Worker app (PWA): `cd frontend/worker-app && npm install && npm run build`, then open `http://localhost:8000/app/`. `seed_demo` creates `demo_worker` with an offered shift.
 - Tests: `python -m pytest --create-db`
 - Outbox worker: `python manage.py process_outbox` (run from cron or a job runner)
 
@@ -42,7 +43,9 @@ Cloudflare: `npm install && npm run dev` runs the Worker locally (Miniflare D1 a
 | `apps.catalog` | Service catalog, variants, SLA |
 | `apps.contracts` | Contract, ContractVersion, attachments, RateCardLine, rate resolution, activation and amendments |
 | `apps.orders` | ServiceOrder/OrderLine, lifecycle, cutoff, change requests with penalties |
-| `apps.planning` | Capacity estimate (PLN-01) |
+| `apps.workforce` | HR file (worker, employment contract, cost versions, qualifications), availability and absences, HR-validated work rulesets, derogations, rules engine, rule-check decision log |
+| `apps.planning` | Capacity estimate (PLN-01), shifts, assignments (§5 shift state machine), call notices, replacement tasks, planning runs (greedy scheduler) and the worker self-service API |
+| `frontend/worker-app` | Worker PWA (Next.js static export at `/app/`): agenda, confirm/decline, availability, absence reports, offline agenda |
 
 Concurrency goes through `apps.core.db` (`lock_row` / `claim`). On PostgreSQL that means row locks; on D1, which has no transactions, it means a compare-and-swap on `version`.
 
@@ -62,6 +65,26 @@ Concurrency goes through `apps.core.db` (`lock_row` / `claim`). On PostgreSQL th
 
 Acceptance tests from §12 that are covered: hotel A cannot read hotel B's order (404); a hotel trying to assign a worker gets a 403 and an audit event; DST durations are computed on UTC.
 
+### Sprint 2
+
+| ID | Status | Notes |
+|---|---|---|
+| HR-01 | ✅ | Worker file. HR sees everything; coordinators get an operational view without contacts, contracts or costs; costs are visible to HR and Finance only. Health data is limited to a fitness status. Absence reasons are visible to HR only |
+| HR-02 | ✅ | Rulesets (daily/weekly limits, 11h rest, consecutive days, minimum shift length) must be **validated by HR with a professional reference** before use, and become immutable once validated. Derogations: HR only, and only for rules the ruleset marks as derogable. Every evaluation is stored as a `RuleCheck`, including failed ones |
+| PLN-02 | ✅ | Only Daphne staff create shifts and assignments. Overlaps, rest, limits, expired training, absences and declared unavailability block an assignment. Changes to one worker's schedule are serialised (row lock on PostgreSQL plus an exclusion constraint; a lease on D1) |
+| PLN-03 | ✅ | Intermittent (on-call) contracts: the worker must confirm, HR records the preventive communication with its receipt, and the shift cannot start without it (`CALL_NOTICE_REQUIRED`). Cancelling a call that had a notice queues an "annul the communication" task for HR |
+| PLN-04 | ✅ | Absences, declines and no-shows create replacement tasks. Team leads propose, coordinators replace. The old assignment stays as `replaced` and is linked to the new one |
+| WRK-01 | ✅ | `/api/v1/me/...` and the PWA: the worker sees only their own shifts and tasks, with no prices. A shift can be declined only if the contract allows it |
+| §7 planning | ✅ | `POST /planning/runs` builds a deterministic greedy proposal (deadline → priority; prefers workers already in the plan, then site continuity, then cost). Uncovered demand makes the run non-approvable (`CAPACITY_GAP`). Coordinators can reassign items (a reason is required). Approval creates shifts and assignments and marks orders as planned; on D1 an interrupted approval can be re-run to finish |
+
+§12 tests covered in Sprint 2:
+- Concurrent overlapping assignments: only one wins. Tested with threads on PostgreSQL and with parallel requests on the Worker with D1.
+- An on-call worker without the required notice is blocked before starting.
+- Expired training blocks the assignment.
+- DST: a 22:00→06:00 night counts as 7h in spring and 9h in autumn (this test caught a wall-clock arithmetic bug).
+
+Users are managed through `POST /api/v1/users` (admin only). The PWA signs in with `POST /api/v1/auth/login`, which is session-based, CSRF-protected, rate-limited and audited.
+
 ## Deviations and decisions (to confirm)
 
 - **Contract activation endpoint**: `POST /api/v1/contract-versions/{id}/activate`, not `/contracts/{id}/activate`, because a contract has several versions once it is amended. The same applies to `approve`, `suspend`, `resume`, `end` and `rate-lines`.
@@ -74,7 +97,7 @@ Acceptance tests from §12 that are covered: hotel A cannot read hotel B's order
 ## Not yet implemented (next sprints)
 
 - **Sprint 1 leftovers:** OIDC/MFA (session auth only today), PostgreSQL RLS as a second layer of defence, a dedicated recurring-order feature.
-- **Sprint 2:** workers, availability, shifts and assignments with overlap/qualification checks, call notices for on-call workers (PLN-02..04), the HR rules engine, the worker PWA (Next.js).
+- **Sprint 2 leftovers:** OR-Tools optimisation (phase 2), travel times between sites, the back-office calendar UI with drag and drop, push notifications (events are already queued in the outbox; only email/push adapters are missing). The default ruleset values are placeholders: the CCNL and on-call rules must be confirmed by a labour consultant (§14).
 - **Sprint 3+:** attendance, checklists and QA, service acceptance (QA-03), costing, payroll export, pre-invoices and invoicing adapters (SDI), credit management, reports and cash forecast.
 
 The open decisions in §14 (CCNL, VAT, payroll provider, PMS, …) still block the features that depend on them.

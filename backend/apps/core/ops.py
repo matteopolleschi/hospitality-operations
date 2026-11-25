@@ -19,6 +19,23 @@ from . import audit
 
 
 @require_GET
+def pwa_view(request, path=""):
+    from pathlib import Path
+
+    from django.views.static import serve
+
+    root = Path(settings.PWA_ROOT)
+    if not root.is_dir():
+        raise Http404("PWA not built (cd frontend/worker-app && npm run build)")
+    if not path or path.endswith("/"):
+        path += "index.html"
+    response = serve(request, path, document_root=str(root))
+    if path.endswith("sw.js"):
+        response["Cache-Control"] = "no-cache"
+    return response
+
+
+@require_GET
 def health_view(request):
     return JsonResponse({"ok": True, "runtime": settings.RUNTIME})
 
