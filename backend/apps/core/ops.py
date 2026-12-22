@@ -19,14 +19,14 @@ from . import audit
 
 
 @require_GET
-def pwa_view(request, path=""):
+def pwa_view(request, path="", app="worker"):
     from pathlib import Path
 
     from django.views.static import serve
 
-    root = Path(settings.PWA_ROOT)
+    root = Path(settings.CONSOLE_ROOT if app == "console" else settings.PWA_ROOT)
     if not root.is_dir():
-        raise Http404("PWA not built (cd frontend/worker-app && npm run build)")
+        raise Http404("Frontend not built (npm run build in its folder)")
     if not path or path.endswith("/"):
         path += "index.html"
     response = serve(request, path, document_root=str(root))
@@ -98,3 +98,35 @@ def bootstrap_view(request):
     Membership.objects.create(user=user, organization=org, role=Role.ADMIN)
     audit.record("ops.bootstrap", organization_id=org.pk, user=user)
     return JsonResponse({"status": "ok", "organization_id": str(org.pk), "username": user.username}, status=201)
+
+
+@csrf_exempt
+@require_POST
+def jobs_view(request):
+    """Run the periodic jobs (called by the Worker cron trigger)."""
+    if not _authorized(request):
+        return _forbidden()
+    from apps.notifications.jobs import run_all
+
+    result = run_all()
+    return JsonResponse(result, status=500 if "failed" in result.values() else 200)
+
+
+@csrf_exempt
+@require_POST
+def seed_view(request):
+    """Load the demo data. Body: {"password": "..."} for the demo_* users."""
+    if not _authorized(request):
+        return _forbidden()
+    if not settings.ALLOW_DEMO_SEED:
+        raise Http404()
+    try:
+        password = json.loads(request.body or b"{}").get("password", "")
+    except (ValueError, AttributeError):
+        password = ""
+    if len(password) < 12:
+        return JsonResponse({"code": "VALIDATION_ERROR", "fields": {"password": ["at least 12 characters"]}}, status=400)
+    out = io.StringIO()
+    call_command("seed_demo", password=password, stdout=out)
+    audit.record("ops.seed_demo")
+    return JsonResponse({"status": "ok"})

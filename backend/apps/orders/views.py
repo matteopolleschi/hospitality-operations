@@ -4,7 +4,6 @@ from rest_framework.response import Response
 
 from apps.access.api import TenantViewSet
 from apps.access.roles import Role
-from apps.core.errors import DomainError, ErrorCode
 from apps.core.idempotency import idempotent
 from apps.core.versioning import require_version
 
@@ -54,13 +53,7 @@ class ServiceOrderViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Tena
 
     @idempotent("order.create")
     def create(self, request, *args, **kwargs):
-        forbidden = services.find_forbidden_keys(request.data)
-        if forbidden:
-            raise DomainError(
-                ErrorCode.FORBIDDEN_FIELD,
-                "Orders describe results; workers and shifts are assigned only by Daphne.",
-                fields={k: ["not allowed"] for k in forbidden}, status_code=403,
-            )
+        services.reject_forbidden_keys(request.data)
         serializer = OrderCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)

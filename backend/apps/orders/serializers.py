@@ -57,7 +57,8 @@ class OrderLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = OrderLine
         fields = ["id", "service_code", "variant", "quantity", "window_start", "window_end", "deadline", "priority",
-                  "status", "unit_price", "vat_rule", "standard_minutes", "estimated_minutes", "accepted_qty"]
+                  "status", "unit_price", "vat_rule", "standard_minutes", "estimated_minutes", "delivered_qty",
+                  "accepted_qty"]
         read_only_fields = fields
 
 

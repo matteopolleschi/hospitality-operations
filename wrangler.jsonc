@@ -18,6 +18,8 @@
   },
   // Django boot and migrations need more than the default CPU budget (Workers Paid plan).
   "limits": { "cpu_ms": 60000 },
+  // Periodic jobs: recurring orders, reminders, notifications.
+  "triggers": { "crons": ["*/5 * * * *"] },
   "observability": { "enabled": true },
   "vars": {
     "HOSPITALITY_RUNTIME": "cloudflare",

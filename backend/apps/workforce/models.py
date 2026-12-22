@@ -67,6 +67,9 @@ class WorkRuleSet(VersionedModel):
     min_rest_minutes = models.PositiveIntegerField(default=660, help_text="Between shifts (11h by default)")
     max_consecutive_days = models.PositiveIntegerField(default=6)
     min_shift_minutes = models.PositiveIntegerField(default=0)
+    allow_split_shifts = models.BooleanField(
+        default=False, help_text="Several shifts on one day: the daily rest then applies between days, "
+                                 "and the travel time between sites applies within the day")
     derogable_rules = models.JSONField(default=list, blank=True,
                                        help_text=f"Subset of {DEROGABLE_CHOICES} that HR may derogate")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.DRAFT)
@@ -250,3 +253,14 @@ class RuleCheck(TenantModel):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class SiteTravelTime(TenantModel):
+    """Travel minutes between two sites, valid in both directions."""
+
+    site_a = models.ForeignKey("crm.Site", on_delete=models.CASCADE, related_name="+")
+    site_b = models.ForeignKey("crm.Site", on_delete=models.CASCADE, related_name="+")
+    minutes = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["site_a", "site_b"], name="uniq_site_pair")]

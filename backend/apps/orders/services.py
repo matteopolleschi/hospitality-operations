@@ -53,6 +53,14 @@ def find_forbidden_keys(payload, path="") -> list[str]:
     return found
 
 
+def reject_forbidden_keys(payload) -> None:
+    forbidden = find_forbidden_keys(payload)
+    if forbidden:
+        raise DomainError(ErrorCode.FORBIDDEN_FIELD,
+                          "Orders describe results; workers and shifts are assigned only by Daphne.",
+                          fields={k: ["not allowed"] for k in forbidden}, status_code=403)
+
+
 def cutoff_at(order: ServiceOrder, contract_version=None) -> dt.datetime:
     cv = contract_version or order.contract_version
     hours = cv.cutoff_hours if cv else 24

@@ -20,6 +20,12 @@ class TenantViewSet(viewsets.GenericViewSet):
     def actor(self) -> Actor:
         return resolve_actor(self.request)
 
+    def body(self, serializer_class) -> dict:
+        """Validate the request body with ``serializer_class`` and return the clean data."""
+        serializer = serializer_class(data=self.request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        return dict(serializer.validated_data)
+
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):  # OpenAPI introspection, no request user
             return self.queryset.none()

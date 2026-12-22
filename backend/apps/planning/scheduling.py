@@ -79,7 +79,7 @@ def worker_schedule(worker):
 
 def evaluate_for_shift(worker, shift, *, exclude=(), extra_intervals=()):
     return rules.evaluate(
-        worker, tz_name=shift.site.timezone, starts_at=shift.starts_at, ends_at=shift.ends_at,
+        worker, tz_name=shift.site.timezone, site_id=shift.site_id, starts_at=shift.starts_at, ends_at=shift.ends_at,
         required_qualifications=list(shift.required_qualifications.all()),
         exclude_assignment_ids=exclude, extra_intervals=extra_intervals,
     )
@@ -204,10 +204,10 @@ def call_notice_ok(assignment) -> bool:
     ).exclude(external_receipt="").exists()
 
 
-def start(actor, assignment, *, expected_version, now=None):
-    """Operational start (used by check-in in Sprint 3). Blocks intermittent calls
-    without worker confirmation or without the preventive communication (PLN-03).
-    The guard runs (and a refusal is audited) outside the write transaction."""
+def check_start_allowed(actor, assignment) -> None:
+    """Guards before work starts (PLN-03): worker confirmation and, for
+    intermittent calls, the preventive communication with its receipt. Call it
+    outside the write transaction, so that the audited refusal is kept."""
     if assignment.status != A.CONFIRMED:
         raise DomainError(ErrorCode.INVALID_TRANSITION, "Only confirmed assignments can start "
                           "(worker confirmation required).", status_code=409)
@@ -216,6 +216,10 @@ def start(actor, assignment, *, expected_version, now=None):
         audit.record("assignment.start_blocked", actor=actor, obj=assignment, reason="CALL_NOTICE_REQUIRED")
         raise DomainError(ErrorCode.CALL_NOTICE_REQUIRED, "Preventive communication with receipt is required "
                           "before the start of an intermittent call.", status_code=422)
+
+
+def start(actor, assignment, *, expected_version):
+    check_start_allowed(actor, assignment)
     with transaction.atomic():
         assignment = lock_row(Assignment, assignment.pk, expected_version=expected_version)
         _transition(actor, assignment, A.STARTED)

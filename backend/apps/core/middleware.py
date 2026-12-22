@@ -1,6 +1,7 @@
 import re
 import uuid
 
+from . import rls
 from .context import reset_correlation_id, set_correlation_id
 
 _SAFE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -22,6 +23,7 @@ class CorrelationIdMiddleware:
         try:
             response = self.get_response(request)
         finally:
+            rls.clear()
             reset_correlation_id(token)
         response["X-Correlation-ID"] = cid
         return response

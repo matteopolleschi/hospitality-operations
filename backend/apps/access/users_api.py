@@ -14,7 +14,7 @@ from apps.core import audit
 from apps.crm.models import Client, Site
 
 from .api import TenantRelatedField, TenantViewSet
-from .models import Membership
+from .models import Membership, MfaDevice
 from .roles import Role
 
 User = get_user_model()
@@ -78,7 +78,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, TenantViewSe
     serializer_class = UserSerializer
     pagination_class = UserPagination
     queryset = User.objects.none()
-    action_roles = {k: {Role.ADMIN} for k in ("list", "retrieve", "create", "memberships", "deactivate")}
+    action_roles = {k: {Role.ADMIN} for k in ("list", "retrieve", "create", "memberships", "deactivate", "reset_mfa")}
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -117,4 +117,12 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, TenantViewSe
         user = self.get_object()
         Membership.objects.filter(user=user, organization=self.actor.organization).update(active=False)
         audit.record("access.user_deactivated", actor=self.actor, object_type="auth.User", object_id=str(user.pk))
+        return Response(UserSerializer(user, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="reset-mfa")
+    def reset_mfa(self, request, pk=None):
+        """For a lost phone: the user enrols again at the next login."""
+        user = self.get_object()
+        MfaDevice.objects.filter(user=user).delete()
+        audit.record("access.mfa_reset", actor=self.actor, object_type="auth.User", object_id=str(user.pk))
         return Response(UserSerializer(user, context=self.get_serializer_context()).data)

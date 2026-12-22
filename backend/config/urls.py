@@ -2,7 +2,14 @@ from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 
-from apps.core.ops import bootstrap_view, health_view, migrate_view, pwa_view
+from apps.core.ops import (
+    bootstrap_view,
+    health_view,
+    jobs_view,
+    migrate_view,
+    pwa_view,
+    seed_view,
+)
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -11,6 +18,10 @@ urlpatterns = [
     path("health", health_view, name="health"),
     path("ops/migrate", migrate_view, name="ops-migrate"),
     path("ops/bootstrap", bootstrap_view, name="ops-bootstrap"),
+    path("ops/jobs", jobs_view, name="ops-jobs"),
+    path("ops/seed", seed_view, name="ops-seed"),
+    path("console/", pwa_view, {"app": "console"}, name="console"),
+    path("console/<path:path>", pwa_view, {"app": "console"}, name="console-asset"),
     # Worker PWA (static export). On Cloudflare it is served by Static Assets before reaching Django.
     path("app/", pwa_view, name="pwa"),
     path("app/<path:path>", pwa_view, name="pwa-asset"),

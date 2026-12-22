@@ -179,3 +179,17 @@ class Document(TenantModel):
 
     def __str__(self):
         return self.filename
+
+
+# --------------------------------------------------------------------------- locks
+
+
+class NamedLock(TenantModel):
+    """Serialises batch jobs (billing, payroll, payments). See apps.core.locks."""
+
+    name = models.CharField(max_length=120)
+    holder = models.UUIDField(null=True, blank=True)
+    held_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization", "name"], name="uniq_named_lock")]

@@ -75,6 +75,7 @@ class OrderLine(TenantModel):
     unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     vat_rule = models.CharField(max_length=32, blank=True)
     standard_minutes = models.PositiveIntegerField(null=True, blank=True)
+    delivered_qty = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     accepted_qty = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
     class Meta:
@@ -117,6 +118,25 @@ class ChangeRequest(VersionedModel):
     decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     decided_at = models.DateTimeField(null=True, blank=True)
     decision_reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class RecurringOrder(VersionedModel):
+    """Template that generates ordinary daily orders (ORD-01)."""
+
+    site = models.ForeignKey("crm.Site", on_delete=models.PROTECT, related_name="recurring_orders")
+    weekdays = models.JSONField(help_text="0=Monday … 6=Sunday")
+    start_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    skip_dates = models.JSONField(default=list, blank=True)
+    lines = models.JSONField(help_text="Same shape as the lines of POST /orders")
+    priority = models.CharField(max_length=8, choices=Priority.choices, default=Priority.NORMAL)
+    notes = models.TextField(blank=True)
+    active = models.BooleanField(default=True)
+    last_error = models.TextField(blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
         ordering = ["-created_at"]

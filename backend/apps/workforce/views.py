@@ -3,11 +3,12 @@ from rest_framework import mixins, serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.access.api import TenantViewSet
+from apps.access.api import TenantRelatedField, TenantViewSet
 from apps.access.roles import Role
 from apps.core import audit
 from apps.core.db import lock_row
 from apps.core.versioning import require_version
+from apps.crm.models import Site
 
 from . import services
 from .models import (
@@ -17,6 +18,7 @@ from .models import (
     Qualification,
     RuleCheck,
     RuleDerogation,
+    SiteTravelTime,
     Worker,
     WorkerCostVersion,
     WorkerQualification,
@@ -218,3 +220,33 @@ class RuleCheckViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, TenantV
         if self.request.query_params.get("worker"):
             qs = qs.filter(worker_id=self.request.query_params["worker"])
         return qs
+
+
+class SiteTravelTimeSerializer(serializers.ModelSerializer):
+    site_a = TenantRelatedField(model=Site)
+    site_b = TenantRelatedField(model=Site)
+    minutes = serializers.IntegerField(min_value=0, max_value=1440)
+
+    class Meta:
+        model = SiteTravelTime
+        fields = ["id", "site_a", "site_b", "minutes"]
+        validators = []
+
+    def validate(self, attrs):
+        if attrs["site_a"] == attrs["site_b"]:
+            raise serializers.ValidationError({"site_b": ["choose two different sites"]})
+        return attrs
+
+
+class SiteTravelTimeViewSet(mixins.ListModelMixin, TenantViewSet):
+    queryset = SiteTravelTime.objects.all()
+    serializer_class = SiteTravelTimeSerializer
+    action_roles = {"list": OPS, "create": {Role.ADMIN, Role.COORDINATOR}}
+
+    def create(self, request):
+        data = self.body(SiteTravelTimeSerializer)
+        a, b = sorted((data["site_a"], data["site_b"]), key=lambda s: str(s.pk))
+        row, _ = SiteTravelTime.objects.update_or_create(
+            site_a=a, site_b=b, defaults={"organization": self.actor.organization, "minutes": data["minutes"]})
+        audit.record("site_travel_time.set", actor=self.actor, obj=row, data={"minutes": row.minutes})
+        return Response(self.get_serializer(row).data, status=201)

@@ -1,13 +1,16 @@
 import uuid
 from dataclasses import dataclass, field
 
+from django.conf import settings
 from rest_framework import exceptions
 
+from apps.core import rls
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.models import Organization
 
+from . import mfa
 from .models import Membership
-from .roles import INTERNAL_ROLES, Role
+from .roles import INTERNAL_ROLES, PRIVILEGED_ROLES, Role
 
 
 @dataclass(frozen=True)
@@ -51,13 +54,18 @@ def resolve_actor(request) -> Actor:
     if len({m.organization_id for m in memberships}) > 1:
         raise DomainError(ErrorCode.ORGANIZATION_REQUIRED, "Select an organization with the X-Organization-ID header.")
 
+    roles = frozenset(m.role for m in memberships)
+    if settings.MFA_ENFORCED and roles & PRIVILEGED_ROLES and not mfa.is_verified(request):
+        raise DomainError("MFA_REQUIRED", "A second factor is required.", status_code=403)
+
     hotel = next((m for m in memberships if m.role == Role.HOTEL), None)
     actor = Actor(
         user=user,
         organization=memberships[0].organization,
-        roles=frozenset(m.role for m in memberships),
+        roles=roles,
         hotel_client_id=hotel.client_id if hotel else None,
         hotel_site_ids=frozenset(s.pk for s in hotel.sites.all()) if hotel else frozenset(),
     )
     request._actor = actor
+    rls.set_organization(actor.organization.pk)
     return actor

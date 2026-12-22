@@ -32,3 +32,11 @@ class Membership(TimeStampedModel):
 
     def __str__(self):
         return f"{self.user} · {self.organization} · {self.role}"
+
+
+class MfaDevice(TimeStampedModel):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mfa_device")
+    salt = models.CharField(max_length=64)
+    confirmed = models.BooleanField(default=False)
+    last_step = models.BigIntegerField(null=True, blank=True)
+    recovery_hashes = models.JSONField(default=list, blank=True)

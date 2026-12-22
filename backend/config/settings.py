@@ -45,6 +45,10 @@ INSTALLED_APPS = [
     "apps.orders",
     "apps.workforce",
     "apps.planning",
+    "apps.attendance",
+    "apps.quality",
+    "apps.finance",
+    "apps.notifications",
 ]
 
 # OpenAPI generation is optional (not bundled in the Python Worker).
@@ -187,6 +191,29 @@ PWA_ROOT = os.environ.get("PWA_ROOT", str(BASE_DIR.parent / "frontend" / "worker
 # on Cloudflare, where there is no shell to run manage.py. Disabled when empty.
 OPS_TOKEN = os.environ.get("OPS_TOKEN", "")
 
+# Demo data through POST /ops/seed: never enable it on an installation with real data.
+ALLOW_DEMO_SEED = env_bool("ALLOW_DEMO_SEED", False)
+CONSOLE_ROOT = os.environ.get("CONSOLE_ROOT", str(BASE_DIR.parent / "frontend" / "console" / "out"))
+
+# TOTP for admin, finance and HR. On by default outside DEBUG.
+MFA_ENFORCED = env_bool("MFA_ENFORCED", not DEBUG)
+MFA_KEY = os.environ.get("MFA_KEY", SECRET_KEY)
+
+# "manual" (default) or "sandbox" (development only); see apps/finance/providers.py.
+INVOICING_PROVIDER = os.environ.get("INVOICING_PROVIDER", "manual")
+ALLOW_SANDBOX_INVOICING = DEBUG
+INVOICING_WEBHOOK_SECRET = os.environ.get("INVOICING_WEBHOOK_SECRET", "")
+
+# Email needs SMTP, so it works on a server but not on Workers (in-app notifications work on both).
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@localhost")
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
+
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = not DEBUG
@@ -203,7 +230,7 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema" if HAS_SPECTACULAR else "rest_framework.schemas.openapi.AutoSchema",
     "COERCE_DECIMAL_TO_STRING": True,
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
-    "DEFAULT_THROTTLE_RATES": {"login": os.environ.get("LOGIN_THROTTLE", "10/min")},
+    "DEFAULT_THROTTLE_RATES": {"login": os.environ.get("LOGIN_THROTTLE", "10/min"), "mfa": "10/min"},
 }
 
 SPECTACULAR_SETTINGS = {
@@ -220,3 +247,11 @@ LOGGING = {
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
 }
+
+# Error monitoring, optional: pip install sentry-sdk and set SENTRY_DSN.
+if os.environ.get("SENTRY_DSN") and importlib.util.find_spec("sentry_sdk"):
+    import sentry_sdk
+
+    sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], send_default_pii=False, max_request_body_size="never",
+                    include_local_variables=False,
+                    traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0")))

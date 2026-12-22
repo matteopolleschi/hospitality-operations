@@ -10,6 +10,8 @@ import datetime as dt
 from dataclasses import asdict, dataclass, field
 from zoneinfo import ZoneInfo
 
+from django.db.models import Q
+
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.timeutils import duration_minutes
 
@@ -19,6 +21,7 @@ from .models import (
     EmploymentContract,
     RuleCheck,
     RuleDerogation,
+    SiteTravelTime,
     WorkerQualification,
     WorkRuleSet,
 )
@@ -94,10 +97,18 @@ def busy_intervals(worker, around_start, around_end, exclude_assignment_ids=()):
     qs = (Assignment.objects.filter(worker=worker, status__in=Assignment.OCCUPYING,
                                     starts_at__lt=around_end, ends_at__gt=around_start)
           .exclude(pk__in=list(exclude_assignment_ids)))
-    return [(a.starts_at, a.ends_at, str(a.pk)) for a in qs]
+    return [(a.starts_at, a.ends_at, str(a.pk), a.shift.site_id) for a in qs.select_related("shift")]
 
 
-def evaluate(worker, *, tz_name: str, starts_at: dt.datetime, ends_at: dt.datetime, required_qualifications=(),
+def travel_minutes(site_x, site_y) -> int | None:
+    """None when the time between two different sites has not been configured."""
+    if site_x is None or site_y is None or site_x == site_y:
+        return 0
+    row = SiteTravelTime.objects.filter(Q(site_a=site_x, site_b=site_y) | Q(site_a=site_y, site_b=site_x)).first()
+    return row.minutes if row else None
+
+
+def evaluate(worker, *, tz_name: str, site_id=None, starts_at: dt.datetime, ends_at: dt.datetime, required_qualifications=(),
              exclude_assignment_ids=(), extra_intervals=()) -> Evaluation:
     tz = ZoneInfo(tz_name)
     findings: list[Finding] = []
@@ -145,35 +156,45 @@ def evaluate(worker, *, tz_name: str, starts_at: dt.datetime, ends_at: dt.dateti
     # Time rules against the worker's other shifts.
     horizon = dt.timedelta(days=15)
     others = busy_intervals(worker, starts_at - horizon, ends_at + horizon, exclude_assignment_ids)
-    others += [(s, e, "planned") for s, e in extra_intervals]
+    others += [(s, e, "planned", site_id) for s, e in extra_intervals]
     overlapping = [o for o in others if o[0] < ends_at and o[1] > starts_at]
     if overlapping:
         findings.append(Finding("SHIFT_OVERLAP", FAIL, "Overlaps another shift of the worker.",
                                 {"with": [o[2] for o in overlapping]}))
 
     if ruleset is not None:
-        min_rest = ruleset.min_rest_minutes
-        for s, e, ref in others:
-            gap = _minutes(e, starts_at) if e <= starts_at else (_minutes(ends_at, s) if s >= ends_at else None)
-            if gap is not None and gap < min_rest:
-                findings.append(Finding("REST_PERIOD", FAIL, f"Only {gap} min rest, {min_rest} required.", {"with": ref}))
-                break
-        else:
-            findings.append(Finding("REST_PERIOD", PASS))
-
         def local_day(t):
             return t.astimezone(tz).date()
 
-        intervals = others + [(starts_at, ends_at, "new")]
-        daily = sum(_minutes(s, e) for s, e, _ in intervals if local_day(s) == day)
+        min_rest = ruleset.min_rest_minutes
+        rest_ok = True
+        for s, e, ref, other_site in others:
+            gap = _minutes(e, starts_at) if e <= starts_at else (_minutes(ends_at, s) if s >= ends_at else None)
+            if gap is None:
+                continue
+            if ruleset.allow_split_shifts and local_day(s) == day:
+                travel = travel_minutes(site_id, other_site)
+                if travel is None:
+                    findings.append(Finding("TRAVEL_TIME_UNKNOWN", FAIL, "Travel time between the two sites is not set.",
+                                            {"with": ref}))
+                elif gap < travel:
+                    findings.append(Finding("TRAVEL_TIME", FAIL, f"Only {gap} min to travel, {travel} needed.", {"with": ref}))
+            elif gap < min_rest and rest_ok:
+                rest_ok = False
+                findings.append(Finding("REST_PERIOD", FAIL, f"Only {gap} min rest, {min_rest} required.", {"with": ref}))
+        if rest_ok:
+            findings.append(Finding("REST_PERIOD", PASS))
+
+        intervals = others + [(starts_at, ends_at, "new", site_id)]
+        daily = sum(_minutes(s, e) for s, e, *_ in intervals if local_day(s) == day)
         limit, der = _limit(ruleset, worker, "MAX_DAILY_MINUTES", ruleset.max_daily_minutes, day)
         findings.append(_cap("MAX_DAILY_MINUTES", daily, ruleset.max_daily_minutes, limit, der))
 
         week = day.isocalendar()[:2]
-        weekly = sum(_minutes(s, e) for s, e, _ in intervals if local_day(s).isocalendar()[:2] == week)
+        weekly = sum(_minutes(s, e) for s, e, *_ in intervals if local_day(s).isocalendar()[:2] == week)
         findings.append(_cap("MAX_WEEKLY_MINUTES", weekly, ruleset.max_weekly_minutes, ruleset.max_weekly_minutes, None))
 
-        worked = {local_day(s) for s, _, _ in intervals}
+        worked = {local_day(s) for s, *_ in intervals}
         run, d = 1, day - dt.timedelta(days=1)
         while d in worked:
             run, d = run + 1, d - dt.timedelta(days=1)

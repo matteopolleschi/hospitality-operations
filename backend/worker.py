@@ -12,12 +12,13 @@ import os
 import django  # noqa: F401
 from django.core.handlers.wsgi import WSGIHandler  # noqa: F401
 from django_cf import DjangoCF
-from workers import WorkerEntrypoint
+from workers import Request, WorkerEntrypoint
 
 # Plain-text vars and secrets copied from the Worker env into os.environ for settings.py.
 ENV_KEYS = (
     "DJANGO_SECRET_KEY", "DJANGO_ALLOWED_HOSTS", "DJANGO_CSRF_TRUSTED_ORIGINS", "DJANGO_DEBUG",
-    "OPS_TOKEN", "D1_BINDING", "R2_BINDING", "DOCUMENT_MAX_BYTES", "LOG_LEVEL",
+    "OPS_TOKEN", "D1_BINDING", "R2_BINDING", "DOCUMENT_MAX_BYTES", "LOG_LEVEL", "ALLOW_DEMO_SEED",
+    "MFA_ENFORCED", "MFA_KEY", "INVOICING_PROVIDER", "INVOICING_WEBHOOK_SECRET", "PUBLIC_URL",
 )
 
 _application = None
@@ -44,3 +45,15 @@ class Default(DjangoCF, WorkerEntrypoint):
 
             _application = get_wsgi_application()
         return _application
+
+    async def scheduled(self, controller, env=None, ctx=None):
+        """Cron trigger: run the periodic jobs through the token-protected endpoint."""
+        token = getattr(self.env, "OPS_TOKEN", None)
+        if not token:
+            print("OPS_TOKEN is not set: scheduled jobs are disabled")
+            return
+        host = str(self.env.DJANGO_ALLOWED_HOSTS).split(",")[0]
+        response = await self.fetch(Request(f"https://{host}/ops/jobs", method="POST",
+                                            headers={"Authorization": f"Bearer {token}"}))
+        if response.status != 200:
+            raise RuntimeError(f"Scheduled jobs failed with status {response.status}")

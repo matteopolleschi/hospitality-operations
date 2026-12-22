@@ -110,10 +110,10 @@ def candidates(site, service_date, day_start, day_end, *, worker_ids=None):
         worked_here = Assignment.objects.filter(worker=worker, shift__site=site, shift__service_date__gte=since,
                                                 status__in=Assignment.OCCUPYING).exists()
         busy = rules.busy_intervals(worker, day_start - dt.timedelta(days=1), day_end + dt.timedelta(days=1))
-        if any(s < day_end and e > day_start for s, e, _ in busy):
+        if any(s < day_end and e > day_start for s, e, *_ in busy):
             excluded.append({"worker_id": str(worker.pk), "reason": "ALREADY_SCHEDULED"})
             continue
-        day_minutes = sum(duration_minutes(s, e) for s, e, _ in busy
+        day_minutes = sum(duration_minutes(s, e) for s, e, *_ in busy
                           if s.astimezone(ZoneInfo(site.timezone)).date() == service_date)
         cap = contract.ruleset.max_daily_minutes - day_minutes
         if cap < MIN_CHUNK:
@@ -186,7 +186,7 @@ def propose(actor, *, site, service_date, buffer_pct=None, worker_ids=None) -> P
             if not c.opened:
                 continue
             quals = {q.pk: q for line_id in c.allocations for q in quals_by_line[line_id]}.values()
-            ev = rules.evaluate(c.worker, tz_name=site.timezone, starts_at=c.shift_start, ends_at=_round_up(c.cursor),
+            ev = rules.evaluate(c.worker, tz_name=site.timezone, site_id=site.pk, starts_at=c.shift_start, ends_at=_round_up(c.cursor),
                                 required_qualifications=list(quals))
             evaluations[c.worker.pk] = (ev, list(quals))
             if not ev.passed:
@@ -228,7 +228,7 @@ def _item_evaluation(item, worker):
     from apps.workforce.models import Qualification
 
     others = [(i.starts_at, i.ends_at) for i in item.run.items.filter(worker=worker).exclude(pk=item.pk)]
-    return rules.evaluate(worker, tz_name=item.run.site.timezone, starts_at=item.starts_at, ends_at=item.ends_at,
+    return rules.evaluate(worker, tz_name=item.run.site.timezone, site_id=item.run.site_id, starts_at=item.starts_at, ends_at=item.ends_at,
                           required_qualifications=list(Qualification.objects.filter(pk__in=item.qualification_ids)),
                           extra_intervals=others)
 

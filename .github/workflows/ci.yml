@@ -39,7 +39,7 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py migrate
       - run: python manage.py migrate core 0001 && python manage.py migrate  # reversible trigger migrations
-      - run: python -m pytest --create-db
+      - run: python -m pytest --create-db ${{ matrix.db != 'd1-emulation' && '-n auto' || '' }}
       - if: matrix.db == 'postgres'
         run: python manage.py spectacular --file openapi.yaml --validate
 

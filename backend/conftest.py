@@ -77,6 +77,9 @@ class World:
 def _memory_document_storage(settings):
     settings.STORAGES = {**settings.STORAGES, "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"}}
     settings.DOCUMENT_STORAGE = "memory"
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # speed only
+    settings.MFA_ENFORCED = False  # covered by its own tests
+    settings.INVOICING_PROVIDER, settings.ALLOW_SANDBOX_INVOICING = "sandbox", True
 
 
 @pytest.fixture
@@ -164,3 +167,77 @@ def aware(day, hhmm, tz="Europe/Rome"):
 
     h, m = map(int, hhmm.split(":"))
     return local_datetime(day, dt.time(h, m), tz)
+
+
+# --------------------------------------------------------- Sprint 3-4 scenario
+
+
+class Flow:
+    """Drives one order of hotel A from planning to a billable result."""
+
+    def __init__(self, world, crew, *, worker=None):
+        self.w, self.crew = world, crew
+        self.worker = worker or crew.worker("FLOW1", with_user=True, cost=Decimal("20.00"))
+        self.me = world.api(self.worker.user.username)
+        self.coord, self.hotel, self.fin, self.hr = (world.api(u) for u in ("coordinator", "hotel_a", "finance", "hr"))
+
+    def post(self, api, path, body=None, status=200):
+        res = api.post(f"/api/v1/{path}", body or {}, format="json")
+        assert res.status_code == status, (path, res.status_code, res.content[:600])
+        return res.json()
+
+    def planned(self, *, qty=10, day=None, minutes_ago=30, hours=4):
+        """An order with one confirmed shift that started ``minutes_ago``."""
+        from apps.orders.models import OrderLine, ServiceOrder
+        from apps.planning import scheduling
+
+        start = timezone.now().replace(second=0, microsecond=0) - dt.timedelta(minutes=minutes_ago)
+        day = day or timezone.localdate()
+        line = {"service_code": "ROOM_CHECKOUT", "quantity": qty, "window_start": "08:00", "window_end": "16:00"}
+        order = self.post(self.hotel, "orders", {"site_id": str(self.w.site_a.pk), "lines": [line], "service_date": str(
+            timezone.localdate() + dt.timedelta(days=1))}, 201)
+        ServiceOrder.objects.filter(pk=order["id"]).update(status="planned", service_date=day)
+        self.order = ServiceOrder.objects.get(pk=order["id"])
+        self.line = OrderLine.objects.get(order=self.order)
+
+        class Coordinator:
+            user, organization, roles = self.w.users["coordinator"], self.w.org, frozenset({"coordinator"})
+
+        shift = scheduling.create_shift(Coordinator, site=self.w.site_a, starts_at=start,
+                                        ends_at=start + dt.timedelta(hours=hours), supervisor=self.crew.lead)
+        shift.service_date = day
+        shift.save()
+        from apps.planning.models import ShiftAllocation
+
+        ShiftAllocation.objects.create(organization=self.w.org, shift=shift, order_line=self.line, minutes=qty * 40)
+        self.assignment = scheduling.assign_worker(Coordinator, shift, self.worker)
+        return self
+
+    def event(self, type, status=201, uuid=None, **extra):
+        import uuid as u
+
+        return self.post(self.me, "attendance/events", {"event_uuid": str(uuid or u.uuid4()), "type": type,
+                                                        "assignment_id": str(self.assignment.pk), **extra}, status)
+
+    def delivered(self, **kw):
+        self.planned(**kw)
+        self.event("check_in")
+        self.event("check_out")
+        self.order.refresh_from_db()
+        self.post(self.coord, f"deliveries/{self.order.pk}/declare", {
+            "version": self.order.version, "delivered": [{"line_id": str(self.line.pk), "quantity": str(self.line.quantity)}]})
+        return self
+
+    def billable(self, accepted=None, **kw):
+        self.delivered(**kw)
+        accepted = self.line.quantity if accepted is None else accepted
+        self.post(self.hotel, f"order-lines/{self.line.pk}/acceptances",
+                  {"accepted_qty": str(accepted), "rejected_qty": str(self.line.quantity - accepted), "note": "ok"}, 201)
+        self.order.refresh_from_db()
+        assert self.order.status == "billable"
+        return self
+
+
+@pytest.fixture
+def flow(world, crew):
+    return Flow(world, crew)
