@@ -2,7 +2,7 @@ import datetime as dt
 import time
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client as HttpClient
 from django.utils import timezone
 
@@ -120,20 +120,21 @@ def test_row_level_security_hides_other_tenants(world):
 
     other = Organization.objects.create(legal_name="Altra S.r.l.")
     Client.objects.create(organization=other, legal_name="Hotel Altrui")
+    with transaction.atomic():  # SET LOCAL and the probe role last until its rollback
+        with connection.cursor() as cur:
+            cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            if cur.fetchone()[0]:  # superusers bypass RLS: act as a normal role
+                role = f"rls_probe_{connection.settings_dict['NAME']}"
+                cur.execute(f'CREATE ROLE "{role}"')
+                cur.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA public TO "{role}"')
+                cur.execute(f'SET LOCAL ROLE "{role}"')
+        assert Client.objects.count() == 3
+        rls.set_organization(world.org.pk)
+        assert Client.objects.count() == 2  # even without any filter in the query
+        rls.clear()
+        assert Client.objects.count() == 3
+        transaction.set_rollback(True)
     with connection.cursor() as cur:
-        cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
-        if cur.fetchone()[0]:  # superusers (CI) bypass RLS: act as a normal role, dropped by the rollback
-            role = f"rls_probe_{connection.settings_dict['NAME']}"
-            cur.execute(f'CREATE ROLE "{role}"')
-            cur.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA public TO "{role}"')
-            cur.execute(f'SET LOCAL ROLE "{role}"')
-    assert Client.objects.count() == 3
-    rls.set_organization(world.org.pk)
-    assert Client.objects.count() == 2  # even without any filter in the query
-    rls.clear()
-    assert Client.objects.count() == 3
-    with connection.cursor() as cur:
-        cur.execute("RESET ROLE")
         cur.execute("SELECT count(*) FROM pg_policies WHERE policyname = 'tenant_isolation'")
         assert cur.fetchone()[0] > 40
 

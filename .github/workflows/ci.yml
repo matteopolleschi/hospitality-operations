@@ -27,7 +27,7 @@ jobs:
         working-directory: backend
     env:
       DB_ENGINE: ${{ matrix.db }}
-      DATABASE_URL: postgres://hospitality:hospitality@localhost:5432/hospitality
+      DATABASE_URL: postgres://app:app@localhost:5432/app
       SQLITE_PATH: /tmp/hospitality-test.sqlite3
       # PostgreSQL runs as in production, without a transaction around each test.
       TEST_REAL_TRANSACTIONS: ${{ matrix.db == 'postgres' && '1' || '0' }}
@@ -37,6 +37,11 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements-dev.txt ruff
+      # An ordinary user, as in production: superusers bypass row-level security.
+      - if: matrix.db == 'postgres'
+        run: |
+          psql postgres://hospitality:hospitality@localhost:5432/hospitality \
+            -c "CREATE ROLE app LOGIN PASSWORD 'app' CREATEDB" -c "CREATE DATABASE app OWNER app"
       - run: ruff check --select F,E9,B --ignore B904 apps config conftest.py
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py migrate
