@@ -1,0 +1,15 @@
+{
+  "name": "hospitality-operations",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "sync": "uv pip install --system workers-py --upgrade && uv run pywrangler sync",
+    "dev": "uv run pywrangler dev",
+    "deploy": "npm run sync && uv run pywrangler deploy",
+    "ops:migrate": "node scripts/ops-migrate.mjs",
+    "build:assets": "cd backend && WORKERS_CI=1 HOSPITALITY_RUNTIME=cloudflare python manage.py collectstatic --noinput --clear && cd .. && node scripts/build-frontends.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.71.0"
+  }
+}

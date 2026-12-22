@@ -1,0 +1,18 @@
+# Python dependencies bundled into the Cloudflare Python Worker (pywrangler sync).
+# Server/container deployments use backend/requirements.txt instead.
+[project]
+name = "hospitality-operations-worker"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.2,<5.3",
+    "djangorestframework>=3.16,<3.17",
+    "django-cf==0.2.17",
+    "tzdata",
+]
+
+[dependency-groups]
+dev = [
+    "workers-py",
+    "workers-runtime-sdk",
+]

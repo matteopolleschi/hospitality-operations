@@ -1,0 +1,46 @@
+{
+  // Cloudflare deployment: Django on Python Workers, D1 database, R2 documents.
+  // See docs/deploy-cloudflare.md. Replace the placeholders before deploying.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hospitality-operations",
+  "main": "backend/worker.py",
+  "compatibility_flags": ["python_workers"],
+  "compatibility_date": "2026-03-08",
+  "assets": {
+    "directory": "./staticfiles"
+  },
+  "build": {
+    // Django static files + worker PWA (static export) into ./staticfiles, served by Static Assets.
+    "command": "npm run build:assets"
+  },
+  "python_modules": {
+    "exclude": ["**/*.pyc", "**/__pycache__", "**/*.po", "**/*.css", "**/*.js", "**/*.svg", "**/*.png", "**/*.jpg"]
+  },
+  // Django boot and migrations need more than the default CPU budget (Workers Paid plan).
+  "limits": { "cpu_ms": 60000 },
+  // Periodic jobs: recurring orders, reminders, notifications.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true },
+  "vars": {
+    "HOSPITALITY_RUNTIME": "cloudflare",
+    "DJANGO_ALLOWED_HOSTS": "hospitality-operations.REPLACE_WITH_SUBDOMAIN.workers.dev",
+    "DJANGO_CSRF_TRUSTED_ORIGINS": "https://hospitality-operations.REPLACE_WITH_SUBDOMAIN.workers.dev",
+    "D1_BINDING": "DB",
+    "R2_BINDING": "DOCUMENTS"
+  },
+  // Secrets (never in this file): DJANGO_SECRET_KEY, OPS_TOKEN
+  //   uv run pywrangler secret put DJANGO_SECRET_KEY
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hospitality-operations",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "DOCUMENTS",
+      "bucket_name": "hospitality-documents"
+    }
+  ]
+}

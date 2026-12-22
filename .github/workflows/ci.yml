@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # postgres: production default; sqlite: D1's SQL dialect; d1-emulation: D1 semantics (no transactions).
+        db: [postgres, sqlite, d1-emulation]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: hospitality
+          POSTGRES_USER: hospitality
+          POSTGRES_PASSWORD: hospitality
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DB_ENGINE: ${{ matrix.db }}
+      DATABASE_URL: postgres://app:app@localhost:5432/app
+      SQLITE_PATH: /tmp/hospitality-test.sqlite3
+      # PostgreSQL runs as in production, without a transaction around each test.
+      TEST_REAL_TRANSACTIONS: ${{ matrix.db == 'postgres' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt ruff
+      # An ordinary user, as in production: superusers bypass row-level security.
+      - if: matrix.db == 'postgres'
+        run: |
+          psql postgres://hospitality:hospitality@localhost:5432/hospitality \
+            -c "CREATE ROLE app LOGIN PASSWORD 'app' CREATEDB" -c "CREATE DATABASE app OWNER app"
+      - run: ruff check --select F,E9,B --ignore B904 apps config conftest.py
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate
+      - run: python manage.py migrate core 0001 && python manage.py migrate  # reversible trigger migrations
+      - run: python -m pytest --create-db ${{ matrix.db != 'd1-emulation' && '-n auto' || '' }}
+      - if: matrix.db == 'postgres'
+        run: python manage.py spectacular --file openapi.yaml --validate
+
+  frontend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [worker-app, console]
+    defaults:
+      run:
+        working-directory: frontend/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  cloudflare-bundle:
+    # Builds the Python Worker bundle (no deploy): vendoring + static assets.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r backend/requirements.txt
+      - run: npm ci --ignore-scripts
+      - run: uv run pywrangler sync
+      - run: cd backend && WORKERS_CI=1 HOSPITALITY_RUNTIME=cloudflare python manage.py collectstatic --noinput

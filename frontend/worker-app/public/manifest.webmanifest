@@ -1,0 +1,13 @@
+{
+  "name": "Daphne · I miei turni",
+  "short_name": "I miei turni",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "lang": "it",
+  "background_color": "#f4f6f5",
+  "theme_color": "#0f5c4d",
+  "icons": [
+    { "src": "/app/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
