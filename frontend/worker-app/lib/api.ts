@@ -14,8 +14,22 @@ export type MyAssignment = {
   site_timezone: string;
   tasks: Task[];
   can_decline: boolean;
+  can_check_in: boolean;
+  site_code_required: boolean;
   version: number;
 };
+
+export type WorkUnit = {
+  id: string;
+  service_name: string;
+  room_ref: string;
+  status: "pending" | "completed" | "rework" | "passed";
+  checklist: { key: string; label: string; required: boolean }[];
+  last_note: string;
+  version: number;
+};
+
+export type AttendanceType = "check_in" | "check_out";
 
 export type Session = { username: string; roles: string[]; worker: { id: string; display_name: string } | null };
 
@@ -61,6 +75,12 @@ export const api = {
     request("POST", "/me/availability", { starts_at, ends_at, kind: "available" }),
   reportAbsence: (starts_at: string, ends_at: string, category: string) =>
     request("POST", "/me/absences", { starts_at, ends_at, category }),
+  attendance: (event: Record<string, unknown>) => request("POST", "/attendance/events", event),
+  workUnits: () => request<{ results: WorkUnit[] }>("GET", "/work-units?page_size=200"),
+  completeUnit: (u: WorkUnit, responses: Record<string, boolean>, anomalies: string) =>
+    request<WorkUnit>("POST", `/work-units/${u.id}/complete`, { version: u.version, responses, anomalies }),
+  incident: (assignment_id: string, category: string, description: string) =>
+    request("POST", "/incidents", { assignment_id, category, description }),
 };
 
 // Minimal offline cache of the agenda (§9): read-only, refreshed on every successful load.
@@ -98,6 +118,7 @@ export function errorMessage(e: unknown): string {
     VERSION_CONFLICT: "Il turno è stato aggiornato nel frattempo. Ricarica e riprova.",
     DECLINE_NOT_ALLOWED: "Il tuo contratto non prevede il rifiuto: segnala un'assenza.",
     NOT_AUTHENTICATED: "Credenziali non valide.",
+    CALL_NOTICE_REQUIRED: "Non puoi iniziare: manca la comunicazione obbligatoria. Contatta il coordinatore.",
     SHIFT_OVERLAP: "Questo turno si sovrappone a un altro.",
   };
   return messages[err?.code] ?? err?.detail ?? "Errore imprevisto.";

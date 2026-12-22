@@ -1,4 +1,5 @@
 import datetime as dt
+import os
 from decimal import Decimal
 
 import pytest
@@ -241,3 +242,11 @@ class Flow:
 @pytest.fixture
 def flow(world, crew):
     return Flow(world, crew)
+
+
+def pytest_collection_modifyitems(items):
+    """TEST_REAL_TRANSACTIONS=1: no transaction around each test, as in
+    production. Otherwise the wrapper hides row locks taken outside one."""
+    if os.environ.get("TEST_REAL_TRANSACTIONS") == "1":
+        for item in items:
+            item.add_marker(pytest.mark.django_db(transaction=True), append=False)

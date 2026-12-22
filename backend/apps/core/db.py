@@ -21,6 +21,12 @@ def supports_transactions(conn=None) -> bool:
     return bool(conn.features.supports_transactions) and conn.vendor != "cloudflare_d1"
 
 
+def changed(update_result: int) -> bool:
+    """Whether an UPDATE matched a row. Never compare the count with 1: D1
+    counts index entries too (one row can report 3), and may report -1 for none."""
+    return update_result > 0
+
+
 def lock_queryset(qs):
     """``select_for_update`` where meaningful, no-op otherwise."""
     if not supports_transactions():
@@ -62,7 +68,7 @@ def claim(obj) -> None:
     if incremented:
         obj.version = expected + 1
     updated = type(obj).objects.filter(pk=obj.pk, version=expected).update(version=obj.version)
-    if updated != 1:
+    if not changed(updated):
         latest = type(obj).objects.filter(pk=obj.pk).values_list("version", flat=True).first()
         raise VersionConflict(expected, latest)
     obj._cas_version = None

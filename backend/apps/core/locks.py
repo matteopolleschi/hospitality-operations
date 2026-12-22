@@ -14,7 +14,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from .db import lock_queryset, supports_transactions
+from .db import changed, lock_queryset, supports_transactions
 from .errors import DomainError
 from .models import NamedLock
 
@@ -26,8 +26,8 @@ class _Lease:
         self._qs = qs
 
     def check(self) -> None:
-        if self._qs is not None and self._qs.filter(held_until__gt=timezone.now()).update(
-                held_until=timezone.now() + LEASE) != 1:
+        if self._qs is not None and not changed(
+                self._qs.filter(held_until__gt=timezone.now()).update(held_until=timezone.now() + LEASE)):
             raise DomainError("BUSY", "The operation took too long and was abandoned; retry.", status_code=409)
 
 
@@ -41,7 +41,8 @@ def named_lock(organization, name: str):
             yield _Lease()
         return
     token, now = uuid.uuid4(), timezone.now()
-    if row.filter(Q(held_until__isnull=True) | Q(held_until__lt=now)).update(holder=token, held_until=now + LEASE) != 1:
+    free = row.filter(Q(held_until__isnull=True) | Q(held_until__lt=now))
+    if not changed(free.update(holder=token, held_until=now + LEASE)):
         raise DomainError("BUSY", "Another operation of this kind is running; retry.", status_code=409)
     mine = row.filter(holder=token)
     try:

@@ -269,8 +269,9 @@ def submit(actor, invoice, *, expected_version) -> Invoice:
         result = provider.submit(document(invoice), str(invoice.submission_key))
     except Exception as exc:  # noqa: BLE001 - whatever failed, the outcome is unknown
         message = "Timeout" if isinstance(exc, ProviderTimeout) else f"Error: {type(exc).__name__}"
-        invoice = lock_row(Invoice, invoice.pk)
-        _transition(actor, invoice, I.RECONCILING, provider_message=message)
+        with transaction.atomic():
+            invoice = lock_row(Invoice, invoice.pk)
+            _transition(actor, invoice, I.RECONCILING, provider_message=message)
         return invoice
     return apply_result(actor, invoice, result)
 
@@ -283,20 +284,24 @@ def reconcile(actor, invoice) -> Invoice:
         if invoice.status == I.SUBMITTED:
             if invoice.updated_at > timezone.now() - dt.timedelta(minutes=15):
                 return invoice  # the call may still be running
+            with transaction.atomic():
+                invoice = lock_row(Invoice, invoice.pk)
+                _transition(actor, invoice, I.RECONCILING, provider_message="Interrupted submission")
+        with transaction.atomic():
             invoice = lock_row(Invoice, invoice.pk)
-            _transition(actor, invoice, I.RECONCILING, provider_message="Interrupted submission")
-        invoice = lock_row(Invoice, invoice.pk)
-        _transition(actor, invoice, I.APPROVED, provider_message="Not found at the provider")
+            _transition(actor, invoice, I.APPROVED, provider_message="Not found at the provider")
         return invoice
     return apply_result(actor, invoice, result)
 
 
+@transaction.atomic
 def mark_sent(actor, invoice, *, expected_version):
     invoice = lock_row(Invoice, invoice.pk, expected_version=expected_version)
     _transition(actor, invoice, I.SENT)
     return invoice
 
 
+@transaction.atomic
 def resume_rejected(actor, invoice, *, expected_version):
     """After fixing the cause (e.g. client billing data) a rejected invoice can be resubmitted."""
     invoice = lock_row(Invoice, invoice.pk, expected_version=expected_version)

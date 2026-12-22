@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from apps.access.api import TenantViewSet
 from apps.access.roles import Role
 from apps.core.idempotency import idempotent
+from apps.core.timeutils import parse_day
 from apps.core.versioning import require_version
 
 from . import services
@@ -43,6 +44,9 @@ class ServiceOrderViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Tena
             qs = qs.filter(service_date=params["service_date"])
         if params.get("site_id"):
             qs = qs.filter(site_id=params["site_id"])
+        for param, op in (("date_from", "gte"), ("date_to", "lte")):
+            if params.get(param):
+                qs = qs.filter(**{f"service_date__{op}": parse_day(params[param])})
         if params.get("status"):
             qs = qs.filter(status=params["status"])
         return qs

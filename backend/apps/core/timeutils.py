@@ -18,3 +18,13 @@ def duration_minutes(start: datetime, end: datetime) -> int:
     """Elapsed minutes computed on UTC, so DST changes are handled correctly."""
     delta: timedelta = end.astimezone(UTC) - start.astimezone(UTC)
     return int(delta.total_seconds() // 60)
+
+
+def parse_day(value: str) -> date:
+    """A YYYY-MM-DD query parameter."""
+    from .errors import DomainError, ErrorCode
+
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise DomainError(ErrorCode.VALIDATION_ERROR, "Use YYYY-MM-DD dates.") from exc

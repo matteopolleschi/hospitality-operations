@@ -3,7 +3,8 @@
 * every statement commits immediately (no BEGIN/COMMIT, no savepoints);
 * ``transaction.atomic`` therefore cannot roll anything back;
 * ``SELECT ... FOR UPDATE`` is emitted (as django-cf does) and fails, so any
-  code path that still relies on row locks is caught by the test suite.
+  code path that still relies on row locks is caught by the test suite;
+* UPDATE row counts include index writes and are never a plain 0 or 1.
 """
 
 from django.db.backends.sqlite3 import base as sqlite_base
@@ -28,6 +29,13 @@ class DatabaseOperations(SQLiteOperations):
         return ["PRAGMA foreign_keys = OFF", *statements, "PRAGMA foreign_keys = ON"] if statements else statements
 
 
+class CursorWrapper(sqlite_base.SQLiteCursorWrapper):
+    @property
+    def rowcount(self):
+        n = super().rowcount
+        return n * 3 if n > 0 else -1
+
+
 class DatabaseWrapper(sqlite_base.DatabaseWrapper):
     features_class = DatabaseFeatures
     ops_class = DatabaseOperations
@@ -37,6 +45,9 @@ class DatabaseWrapper(sqlite_base.DatabaseWrapper):
         conn = super().get_new_connection(conn_params)
         conn.isolation_level = None  # true autocommit, like D1
         return conn
+
+    def create_cursor(self, name=None):
+        return self.connection.cursor(factory=CursorWrapper)
 
     def _set_autocommit(self, autocommit):
         return

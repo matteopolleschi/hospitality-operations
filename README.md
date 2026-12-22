@@ -4,7 +4,7 @@ ERP for hotel-services outsourcing (Daphne Solutions), built from
 [`specifiche_software_hospitality.md`](specifiche_software_hospitality.md).
 It is a modular monolith: Django 5.2, Django REST Framework and PostgreSQL. It can also be deployed on **Cloudflare Python Workers with D1 as the database and R2 for documents**. See [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
 
-Implemented so far: **Sprint 1** and **Sprint 2** of the roadmap (§13). Sprint 1: tenants and auth, clients and sites, the service catalog, contracts and price lists, and orders. It also includes the platform pieces the rest of the spec builds on (audit, outbox, idempotency, optimistic concurrency, error contract) and the capacity forecast (PLN-01).
+Implemented: **Sprints 1 to 4** of the roadmap (§13) and part of the Sprint 5 hardening. What is still open is listed at the end.
 
 ## Quick start
 
@@ -19,9 +19,11 @@ python manage.py runserver
 
 - API: `http://localhost:8000/api/v1/` (log in via `/api-auth/login/`)
 - OpenAPI: `/api/v1/schema/`, Swagger UI: `/api/v1/docs/`
-- Worker app (PWA): `cd frontend/worker-app && npm install && npm run build`, then open `http://localhost:8000/app/`. `seed_demo` creates `demo_worker` with an offered shift.
-- Tests: `python -m pytest --create-db`
-- Outbox worker: `python manage.py process_outbox` (run from cron or a job runner)
+- Console (back office and hotel portal): `http://localhost:8000/console/`. Worker app: `http://localhost:8000/app/`. Build each one first with `npm ci && npm run build` in `frontend/console` and `frontend/worker-app`.
+- Demo users: `demo_<role>`, password printed by `seed_demo`. Run the server with `DJANGO_DEBUG=1` locally.
+- Periodic jobs: `python manage.py run_jobs`, every 5 minutes (recurring orders, reminders, overdue invoices, notifications). On Cloudflare a cron trigger does it.
+- Tests: `python -m pytest -n auto`. In CI, PostgreSQL also runs with `TEST_REAL_TRANSACTIONS=1`, i.e. without a transaction around each test, as in production.
+- Backup: `scripts/backup.sh` (encrypted) and `scripts/restore.sh` (only into an empty database).
 
 `DATABASE_URL` defaults to `postgres://hospitality:hospitality@localhost:5432/hospitality`.
 
@@ -30,6 +32,14 @@ python manage.py runserver
 | `DB_ENGINE` | `postgres` (default), `sqlite`, `d1` (Cloudflare binding), `d1-emulation` (tests) |
 | `DOCUMENT_STORAGE` | `local` (default), `r2-binding` (Workers), `r2-s3` (R2 via S3 API), `memory` |
 | `HOSPITALITY_RUNTIME` | `server` (default) or `cloudflare` |
+| `DJANGO_SECRET_KEY`, `MFA_KEY` | Secrets. Changing `MFA_KEY` (default: the secret key) makes everyone enrol their second factor again |
+| `MFA_ENFORCED` | On unless `DJANGO_DEBUG=1`: TOTP for admin, finance and HR |
+| `INVOICING_PROVIDER` | `manual` (default) or `sandbox` (only with `DJANGO_DEBUG=1`) |
+| `INVOICING_WEBHOOK_SECRET` | Enables the signed provider webhook |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`, `PUBLIC_URL` | Email notifications over SMTP (servers only) |
+| `SENTRY_DSN` | Error monitoring, if `sentry-sdk` is installed |
+
+The application's database user must not be a PostgreSQL superuser: superusers bypass row-level security.
 
 Cloudflare: `npm install && npm run dev` runs the Worker locally (Miniflare D1 and R2); `npm run deploy` publishes it.
 
@@ -45,7 +55,12 @@ Cloudflare: `npm install && npm run dev` runs the Worker locally (Miniflare D1 a
 | `apps.orders` | ServiceOrder/OrderLine, lifecycle, cutoff, change requests with penalties |
 | `apps.workforce` | HR file (worker, employment contract, cost versions, qualifications), availability and absences, HR-validated work rulesets, derogations, rules engine, rule-check decision log |
 | `apps.planning` | Capacity estimate (PLN-01), shifts, assignments (§5 shift state machine), call notices, replacement tasks, planning runs (greedy scheduler) and the worker self-service API |
-| `frontend/worker-app` | Worker PWA (Next.js static export at `/app/`): agenda, confirm/decline, availability, absence reports, offline agenda |
+| `apps.attendance` | Check-in/out events, timesheets with append-only revisions, site codes |
+| `apps.quality` | Work units, versioned checklists, inspections, delivery, acceptance, disputes, incidents |
+| `apps.finance` | Cost ledger, payroll export, VAT rules, invoices and credit notes, invoicing adapters, payments, reports |
+| `apps.notifications` | In-app and email notifications from the outbox, periodic jobs |
+| `frontend/worker-app` | Worker PWA at `/app/`: agenda, check-in/out with an offline queue, room checklists, availability, absences, incidents |
+| `frontend/console` | Back office and hotel portal at `/console/`: sections by role, drag-and-drop shift calendar, planning, reports |
 
 Concurrency goes through `apps.core.db` (`lock_row` / `claim`). On PostgreSQL that means row locks; on D1, which has no transactions, it means a compare-and-swap on `version`.
 
@@ -83,6 +98,24 @@ Acceptance tests from §12 that are covered: hotel A cannot read hotel B's order
 - Expired training blocks the assignment.
 - DST: a 22:00→06:00 night counts as 7h in spring and 9h in autumn (this test caught a wall-clock arithmetic bug).
 
+### Sprints 3 and 4
+
+| ID | Status | Notes |
+|---|---|---|
+| ORD-01 | ✅ | Recurring orders: created up to 14 days ahead, one per day, and they stop on request |
+| WRK-02 | ✅ | Server time; optional site code (QR). Offline events keep their `event_uuid`, are recorded once and stay unverified until a coordinator approves them. Corrections add a revision |
+| QA-01/02 | ✅ | The checklist used is stored with each execution. A failed inspection sends the room back. Nobody inspects their own work |
+| QA-03 | ✅ | Accepted + rejected must equal delivered. An open dispute stops the order from becoming billable |
+| PAY-01 | ✅ | CSV by code, only approved hours, HR approval before the consultant can see it. Later corrections go out as differences. The mapping must be validated by HR |
+| FIN-01 | ✅ | Approved minutes × the cost valid that day; fixed costs allocated separately with a declared driver |
+| FIN-02 | ✅ | Accepted quantities, late-change penalties and the monthly minimum as a differential line. A database constraint lets each result be billed once. VAT codes must be validated first |
+| FIN-03 | ✅ adapter | The state is saved before the provider is called; a timeout goes to `reconciling` and is looked up, never resent. **No real provider is connected**: with `manual`, Finance issues the document elsewhere and records its number |
+| FIN-04 | ✅ | Partial payments, credit notes on the original lines, aging, duplicate-proof bank import |
+| REP-01/02 | ✅ | Profitability by site; 13-week cash forecast with its assumptions shown |
+| §11 | ✅ partial | TOTP with recovery codes, row-level security on every tenant table, encrypted backup with a tested restore |
+
+All the §12 acceptance tests are automated, except the backup restore, which is run with the scripts above.
+
 Users are managed through `POST /api/v1/users` (admin only). The PWA signs in with `POST /api/v1/auth/login`, which is session-based, CSRF-protected, rate-limited and audited.
 
 ## Deviations and decisions (to confirm)
@@ -94,10 +127,14 @@ Users are managed through `POST /api/v1/users` (admin only). The PWA signs in wi
 - **Amendment activation** closes the previous version: its `valid_to` becomes the day before the new start. This change is audited.
 - **VAT rules** are stored as opaque codes (`vat_rule`). They are not inferred from the service name (§10); validating them is part of FIN-02.
 
-## Not yet implemented (next sprints)
+- **Payroll precedence**: each minute gets one code, in the order overtime, holiday, night, ordinary. To confirm with the payroll consultant.
+- **Tacit acceptance** of results is not applied: the hotel or a coordinator must confirm (§14 leaves the policy open).
+- **PMS import** is a CSV with `room_ref`, `service_code`, `variant`. Files with any other column are refused, so that guest data never gets in.
+- **Absence changes after an export** (an exported absence that is later cancelled) are not sent as a correction: tell the consultant.
 
-- **Sprint 1 leftovers:** OIDC/MFA (session auth only today), PostgreSQL RLS as a second layer of defence, a dedicated recurring-order feature.
-- **Sprint 2 leftovers:** OR-Tools optimisation (phase 2), travel times between sites, the back-office calendar UI with drag and drop, push notifications (events are already queued in the outbox; only email/push adapters are missing). The default ruleset values are placeholders: the CCNL and on-call rules must be confirmed by a labour consultant (§14).
-- **Sprint 3+:** attendance, checklists and QA, service acceptance (QA-03), costing, payroll export, pre-invoices and invoicing adapters (SDI), credit management, reports and cash forecast.
+## Not yet implemented
 
-The open decisions in §14 (CCNL, VAT, payroll provider, PMS, …) still block the features that depend on them.
+- **Needs a decision or a contract (§14):** a real invoicing/SDI provider, the payroll consultant's own format, PMS adapters, CCNL and on-call rules, VAT rates, retention periods. The shipped values are placeholders that a professional must validate.
+- **OIDC login**, mobile push, and email from Cloudflare (Workers have no SMTP: in-app notifications work there).
+- **OR-Tools** scheduling: the spec makes it conditional on volumes.
+- **Sprint 5:** user acceptance testing, load testing against the p95 target, a security review, GDPR documents, French and English translations, a WCAG audit.

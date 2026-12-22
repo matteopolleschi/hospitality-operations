@@ -1,3 +1,6 @@
+import datetime as dt
+
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.access.api import TenantRelatedField
@@ -40,7 +43,7 @@ class ShiftSerializer(serializers.ModelSerializer):
 
     def get_active_assignment(self, obj) -> dict | None:
         a = next((a for a in obj.assignments.all() if a.status in Assignment.OCCUPYING), None)
-        return {"id": str(a.pk), "worker_id": str(a.worker_id), "status": a.status} if a else None
+        return {"id": str(a.pk), "worker_id": str(a.worker_id), "status": a.status, "version": a.version} if a else None
 
 
 class AssignmentSerializer(serializers.ModelSerializer):
@@ -67,11 +70,13 @@ class MyAssignmentSerializer(serializers.ModelSerializer):
     site_timezone = serializers.CharField(source="shift.site.timezone", read_only=True)
     tasks = serializers.SerializerMethodField()
     can_decline = serializers.SerializerMethodField()
+    can_check_in = serializers.SerializerMethodField()
+    site_code_required = serializers.SerializerMethodField()
 
     class Meta:
         model = Assignment
         fields = ["id", "status", "starts_at", "ends_at", "site_name", "site_address", "site_timezone", "tasks",
-                  "can_decline", "version"]
+                  "can_decline", "can_check_in", "site_code_required", "version"]
         read_only_fields = fields
 
     def get_tasks(self, obj) -> list:
@@ -81,6 +86,14 @@ class MyAssignmentSerializer(serializers.ModelSerializer):
 
     def get_can_decline(self, obj) -> bool:
         return obj.status == Assignment.Status.OFFERED and self.context.get("decline_allowed", {}).get(obj.pk, False)
+
+    def get_can_check_in(self, obj) -> bool:
+        early = timezone.now() >= obj.starts_at - dt.timedelta(minutes=60)
+        return obj.status == Assignment.Status.CONFIRMED and early and timezone.now() <= obj.ends_at
+
+    def get_site_code_required(self, obj) -> bool:
+        code = getattr(obj.shift.site, "checkin_code", None)
+        return code is not None
 
 
 class CallNoticeSerializer(serializers.ModelSerializer):

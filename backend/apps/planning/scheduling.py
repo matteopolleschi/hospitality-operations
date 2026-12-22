@@ -17,7 +17,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.core import audit, outbox
-from apps.core.db import lock_queryset, lock_row, supports_transactions
+from apps.core.db import changed, lock_queryset, lock_row, supports_transactions
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.state import StateMachine
 from apps.workforce import rules
@@ -69,7 +69,7 @@ def worker_schedule(worker):
     acquired = (ScheduleLock.objects.filter(worker=worker)
                 .filter(Q(held_until__isnull=True) | Q(held_until__lt=now))
                 .update(holder=token, held_until=now + LEASE))
-    if acquired != 1:
+    if not changed(acquired):
         raise DomainError("SCHEDULE_BUSY", "The worker's schedule is being changed; retry.", status_code=409)
     try:
         yield
@@ -256,11 +256,19 @@ def no_show(actor, assignment, *, expected_version, reason=""):
 def replace(actor, assignment, new_worker, *, expected_version, reason):
     if not reason:
         raise DomainError(ErrorCode.REASON_REQUIRED, "A reason is required.", fields={"reason": ["required"]})
+    if new_worker.pk == assignment.worker_id:
+        raise DomainError(ErrorCode.VALIDATION_ERROR, "Choose a different worker.", fields={"worker": ["same worker"]})
+    # Outside the transaction, so that a refused check stays in the decision log.
+    ev, _ = precheck(actor, new_worker, assignment.shift, context="replacement", exclude=[assignment.pk])
+    ev.raise_if_failed()
+    return _replace(actor, assignment, new_worker, expected_version=expected_version, reason=reason)
+
+
+@transaction.atomic
+def _replace(actor, assignment, new_worker, *, expected_version, reason):
     assignment = lock_row(Assignment, assignment.pk, expected_version=expected_version, select_related=("shift__site",))
     if assignment.status not in Assignment.REPLACEABLE:
         raise DomainError(ErrorCode.INVALID_TRANSITION, f"Assignment is {assignment.status}.", status_code=409)
-    if new_worker.pk == assignment.worker_id:
-        raise DomainError(ErrorCode.VALIDATION_ERROR, "Choose a different worker.", fields={"worker": ["same worker"]})
     occupying = assignment.status in Assignment.OCCUPYING
     with transaction.atomic():
         new = assign_worker(actor, assignment.shift, new_worker, context="replacement",

@@ -155,9 +155,10 @@ class PayrollRuleSetViewSet(mixins.ListModelMixin, TenantViewSet):
     @action(detail=True, methods=["post"])
     def validate(self, request, pk=None):
         reference = self.body(ReferenceInput)["validation_reference"]
-        row = lock_row(PayrollRuleSet, self.get_object().pk)
-        _validated(row, request.user, reference)
-        row.save()
+        with transaction.atomic():
+            row = lock_row(PayrollRuleSet, self.get_object().pk)
+            _validated(row, request.user, reference)
+            row.save()
         audit.record("payroll.ruleset_validated", actor=self.actor, obj=row, reason=reference)
         return Response(self.get_serializer(row).data)
 

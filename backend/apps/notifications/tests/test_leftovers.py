@@ -150,3 +150,9 @@ def test_demo_seed_endpoint(client, db, settings):
     assert client.post("/ops/seed", {"password": "x" * 14}, **auth).status_code == 200
     assert ServiceOrder.objects.count() == counts
     assert client.post("/ops/jobs", **auth).status_code == 200
+
+
+def test_ops_migrate_reports_when_done(client, db, settings):
+    settings.OPS_TOKEN = "tok"
+    res = client.post("/ops/migrate", HTTP_AUTHORIZATION="Bearer tok")
+    assert res.json() == {"status": "ok", "applied": [], "remaining": 0}

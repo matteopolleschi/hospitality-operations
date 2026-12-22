@@ -110,6 +110,7 @@ class RecurringOrderViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Te
         return Response(body, status=201)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def stop(self, request, pk=None):
         """Stops new orders; those already created are cancelled one by one, under the cutoff rules."""
         template = lock_row(RecurringOrder, self.get_object().pk, expected_version=require_version(request))

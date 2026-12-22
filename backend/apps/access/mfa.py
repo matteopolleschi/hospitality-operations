@@ -16,6 +16,8 @@ from urllib.parse import quote, urlencode
 from django.conf import settings
 from django.db.models import Q
 
+from apps.core.db import changed
+
 STEP = 30
 SESSION_KEY = "mfa_user"
 
@@ -42,7 +44,7 @@ def verify(device, code: str) -> bool:
     for step in (now - 1, now, now + 1):
         if hmac.compare_digest(code_at(secret, step).encode(), code.encode()):
             used = type(device).objects.filter(pk=device.pk).filter(Q(last_step__isnull=True) | Q(last_step__lt=step))
-            return used.update(last_step=step) == 1
+            return changed(used.update(last_step=step))
     return False
 
 
@@ -61,7 +63,8 @@ def use_recovery_code(device, code: str) -> bool:
     if digest not in device.recovery_hashes:
         return False
     left = [h for h in device.recovery_hashes if h != digest]
-    return type(device).objects.filter(pk=device.pk, recovery_hashes=device.recovery_hashes).update(recovery_hashes=left) == 1
+    same = type(device).objects.filter(pk=device.pk, recovery_hashes=device.recovery_hashes)
+    return changed(same.update(recovery_hashes=left))
 
 
 def is_verified(request) -> bool:

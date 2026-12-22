@@ -29,4 +29,7 @@ class NotificationViewSet(mixins.ListModelMixin, TenantViewSet):
 
     @action(detail=False, methods=["post"], url_path="read-all")
     def read_all(self, request):
-        return Response({"read": self.get_queryset().filter(read_at__isnull=True).update(read_at=timezone.now())})
+        unread = self.get_queryset().filter(read_at__isnull=True)
+        count = unread.count()
+        unread.update(read_at=timezone.now())
+        return Response({"read": count})

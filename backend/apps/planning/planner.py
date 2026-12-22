@@ -254,6 +254,7 @@ def reassign_item(actor, run, item, worker, *, expected_version, reason):
     return run
 
 
+@transaction.atomic
 def approve(actor, run, *, expected_version, reason=""):
     """Apply the plan: shifts + assignments, orders → planned.
 

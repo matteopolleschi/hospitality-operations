@@ -73,7 +73,12 @@ input, select {
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs .tab { flex: 1 1 28%; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 500; }
+.check input { width: 24px; min-height: 24px; }
+summary { cursor: pointer; min-height: 44px; }
+textarea { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 .tab { font: inherit; min-height: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
 .tab.active { background: var(--brand); color: var(--brand-text); border-color: var(--brand); font-weight: 700; }
 

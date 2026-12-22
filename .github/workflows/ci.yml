@@ -29,6 +29,8 @@ jobs:
       DB_ENGINE: ${{ matrix.db }}
       DATABASE_URL: postgres://hospitality:hospitality@localhost:5432/hospitality
       SQLITE_PATH: /tmp/hospitality-test.sqlite3
+      # PostgreSQL runs as in production, without a transaction around each test.
+      TEST_REAL_TRANSACTIONS: ${{ matrix.db == 'postgres' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,11 +45,14 @@ jobs:
       - if: matrix.db == 'postgres'
         run: python manage.py spectacular --file openapi.yaml --validate
 
-  worker-app:
+  frontend:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [worker-app, console]
     defaults:
       run:
-        working-directory: frontend/worker-app
+        working-directory: frontend/${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

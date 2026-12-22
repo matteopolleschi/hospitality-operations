@@ -23,7 +23,8 @@ In `wrangler.jsonc`, replace `REPLACE_WITH_D1_DATABASE_ID` and `REPLACE_WITH_SUB
 
 ```bash
 uv run pywrangler secret put DJANGO_SECRET_KEY
-uv run pywrangler secret put OPS_TOKEN        # long random token for /ops/*
+uv run pywrangler secret put OPS_TOKEN        # long random token for /ops/* and the cron jobs
+uv run pywrangler secret put MFA_KEY          # long random key; changing it resets every second factor
 ```
 
 Deploy. This vendors the Python dependencies from `pyproject.toml` and collects static files into `./staticfiles`, which Workers Static Assets serves:
@@ -32,18 +33,28 @@ Deploy. This vendors the Python dependencies from `pyproject.toml` and collects 
 npm run deploy
 ```
 
-`npm run build:assets` also builds the worker PWA into `staticfiles/app`, which serves it at `/app/`.
+`npm run build:assets` also builds the worker PWA (`/app/`) and the console (`/console/`).
 
 There is no shell on Workers, so migrations and the first admin go through token-protected endpoints. Both return 404 when `OPS_TOKEN` is unset.
 
 ```bash
-curl -X POST -H "Authorization: Bearer $OPS_TOKEN" https://<worker-url>/ops/migrate
+WORKER_URL=https://<worker-url> OPS_TOKEN=... npm run ops:migrate
 curl -X POST -H "Authorization: Bearer $OPS_TOKEN" -H "Content-Type: application/json" \
   -d '{"organization":"Daphne Solutions S.r.l.","username":"admin","password":"<strong password>"}' \
   https://<worker-url>/ops/bootstrap
 ```
 
-`/ops/migrate` is incremental, so call it again after each deploy that adds migrations. `/ops/bootstrap` works only once.
+D1 limits the queries of one Worker invocation and a new installation needs more than 1000, so `/ops/migrate` works in batches: `npm run ops:migrate` calls it until it answers `ok`. Run it after each deploy that adds migrations. `/ops/bootstrap` works only once.
+
+Admin, finance and HR users set up a TOTP second factor at their first sign-in to `/console/`.
+
+**Demo data** (never on an installation with real data): set the variable `ALLOW_DEMO_SEED=1`, then
+
+```bash
+curl -X POST -H "Authorization: Bearer $OPS_TOKEN" -d '{"password":"<at least 12 characters>"}' https://<worker-url>/ops/seed
+```
+
+**Periodic jobs** run every 5 minutes through the cron trigger in `wrangler.jsonc`, which uses `OPS_TOKEN`. Email is not sent from Workers (no SMTP); in-app notifications are.
 
 ### Local development on the Workers runtime
 
@@ -80,16 +91,18 @@ D1 has **no interactive transactions**: each statement commits on its own, so `t
 | Outbox delivery | — | Leases claimed with an atomic `UPDATE` (same code on both) |
 | Audit immutability | PL/pgSQL trigger | SQLite triggers (`RAISE(ABORT)`), checked on local D1 |
 | Overlapping shifts for one worker | `FOR UPDATE` on the worker's `ScheduleLock` + exclusion constraint (`btree_gist`) | 30-second lease on `ScheduleLock` (atomic `UPDATE`); a concurrent request gets `409 SCHEDULE_BUSY` |
+| Billing and payroll batches | one transaction under a lock | a two-minute lease; the batch stays `building` until complete, and the next run removes an interrupted one |
+| "Did my UPDATE win?" | row count 1 | D1 counts index entries too: code must use `db.changed()`, never compare with 1 |
 | Applying a planning run | single transaction | resumable: the run is `applying` until done, and re-approving completes the missing items (`Shift.planning_item` is unique) |
 
 **Residual risks on D1. Read these before choosing it for production:**
 
 1. **Crashes in multi-write commands.** If the Worker dies partway through a command that writes several rows (for example accepting a quote creates a draft contract and its rate lines), the earlier rows stay. Nothing can undo them.
 2. **Cross-aggregate invariants.** Checks such as "no two contracts in force for the same site" are serialised by claiming the site row. Invariants that span unrelated rows have no database-level guarantee.
-3. **Billing and payroll.** Sprints 4+ need atomic multi-row writes. Examples: "no double invoicing" (§12), payment allocations, and payroll export versions.
+3. **Billing and payroll.** Double billing is prevented by a unique index, and interrupted batches are cleaned up. Other multi-step financial commands (approving an invoice, matching a payment) have only the protection of point 1.
 4. **Platform limits.** D1 caps the number of queries per Worker invocation and the database size (check Cloudflare's current limits). django-cf also caps bound parameters per query at 100.
 
-**Recommendation:** D1 fits the pilot and Sprints 1–3. Before Finance goes live, plan topology B (PostgreSQL), or keep D1 and isolate the financial writes in D1 `batch()` calls. A batch runs as a single transaction.
+**Recommendation:** use D1 for the pilot. Before real invoicing, prefer topology B (PostgreSQL), which also adds row-level security.
 
 The test suite runs on all three engines in CI (`postgres`, `sqlite`, `d1-emulation`). The emulation backend (`apps/core/db_backends/d1_emulation`) is SQLite in true autocommit, with savepoints disabled and `FOR UPDATE` emitted (it fails, as on D1). Any code that still relies on transactions or row locks therefore breaks in CI.
 

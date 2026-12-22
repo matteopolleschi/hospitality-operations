@@ -1,6 +1,6 @@
 // Minimal offline support (§9): app shell cache-first, never caches API data
 // (the agenda snapshot lives in localStorage and is cleared on logout).
-const CACHE = "worker-app-v1";
+const CACHE = "worker-app-v2";
 const SHELL = ["/app/", "/app/manifest.webmanifest", "/app/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -24,7 +24,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin || !url.pathname.startsWith("/app/")) return;
   if (event.request.mode === "navigate") {
-    event.respondWith(fetch(event.request).catch(() => caches.match("/app/")));
+    event.respondWith(fetch(event.request).catch(() => caches.match("/app/", { ignoreSearch: true })));
     return;
   }
   event.respondWith(

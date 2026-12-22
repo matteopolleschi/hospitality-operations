@@ -12,6 +12,7 @@ from typing import Callable
 from django.utils import timezone
 
 from .context import get_correlation_id
+from .db import changed
 from .models import OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,9 @@ LEASE = timedelta(minutes=5)
 
 def _claim(event_id, now) -> bool:
     """Lease an event with a single atomic UPDATE (works without transactions, e.g. D1)."""
-    return OutboxEvent.objects.filter(
+    return changed(OutboxEvent.objects.filter(
         pk=event_id, status__in=[OutboxEvent.Status.PENDING, OutboxEvent.Status.PROCESSING], available_at__lte=now,
-    ).update(status=OutboxEvent.Status.PROCESSING, available_at=now + LEASE) == 1
+    ).update(status=OutboxEvent.Status.PROCESSING, available_at=now + LEASE))
 
 
 def process_pending(batch_size: int = 100) -> int:

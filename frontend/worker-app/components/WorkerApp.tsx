@@ -1,13 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, clearAgenda, errorMessage, loadAgenda, MyAssignment, saveAgenda, Session } from "@/lib/api";
+import { api, ApiError, AttendanceType, clearAgenda, errorMessage, loadAgenda, MyAssignment, saveAgenda, Session, WorkUnit } from "@/lib/api";
+import { queued, recordAttendance, syncQueue } from "@/lib/queue";
 import { LoginForm } from "./LoginForm";
 import { AssignmentCard } from "./AssignmentCard";
 import { AvailabilityForm } from "./AvailabilityForm";
 import { AbsenceForm } from "./AbsenceForm";
+import { IncidentForm } from "./IncidentForm";
+import { Rooms } from "./Rooms";
 
-type Tab = "turni" | "disponibilita" | "assenza";
+type Tab = "turni" | "camere" | "disponibilita" | "assenza" | "problema";
 
 export function WorkerApp() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -16,14 +19,21 @@ export function WorkerApp() {
   const [tab, setTab] = useState<Tab>("turni");
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [units, setUnits] = useState<WorkUnit[]>([]);
+  const [waiting, setWaiting] = useState<ReturnType<typeof queued>>([]);
+  const [siteCode, setSiteCode] = useState("");
 
   const refresh = useCallback(async () => {
     const from = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
     try {
+      const refused = await syncQueue();
+      setWaiting(queued());
+      if (refused.length) setNotice({ kind: "error", text: refused.join(" ") });
       const data = await api.assignments(from);
       setItems(data.results);
       setCachedAt(null);
       saveAgenda(data.results);
+      setUnits(data.results.some((a) => a.status === "started") ? (await api.workUnits()).results : []);
     } catch (e) {
       const cached = loadAgenda();
       if (cached) {
@@ -33,6 +43,19 @@ export function WorkerApp() {
       setNotice({ kind: "error", text: errorMessage(e) });
     }
   }, []);
+
+  useEffect(() => {
+    setWaiting(queued());
+    // The QR at the site opens /app/?site_code=...
+    setSiteCode(new URLSearchParams(window.location.search).get("site_code") ?? "");
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const online = () => (session.worker ? void refresh() : window.location.reload());
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, [session, refresh]);
 
   useEffect(() => {
     (async () => {
@@ -70,7 +93,28 @@ export function WorkerApp() {
     }
   }
 
+  async function attendance(a: MyAssignment, type: AttendanceType, code: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const offline = await recordAttendance(a.id, type, code);
+      setWaiting(queued());
+      if (!offline) {
+        setNotice({ kind: "ok", text: type === "check_in" ? "Entrata registrata. Buon lavoro!" : "Uscita registrata." });
+        await refresh();
+      }
+    } catch (e) {
+      setNotice({ kind: "error", text: (e as ApiError).fields?.site_code ? "Codice della struttura mancante o errato." : errorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function logout() {
+    if (queued().length > 0) {
+      setNotice({ kind: "error", text: "Ci sono entrate o uscite da inviare: connettiti prima di uscire." });
+      return;
+    }
     try {
       await api.logout();
     } finally {
@@ -112,7 +156,7 @@ export function WorkerApp() {
 
       {cachedAt && (
         <p className="alert warn" role="status">
-          Offline: dati salvati il {new Date(cachedAt).toLocaleString("it-IT")}. Le azioni non sono disponibili.
+          Offline: dati salvati il {new Date(cachedAt).toLocaleString("it-IT")}. Puoi solo registrare entrata e uscita.
         </p>
       )}
       {notice && <p className={`alert ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
@@ -120,8 +164,10 @@ export function WorkerApp() {
       <nav className="tabs" role="tablist" aria-label="Sezioni">
         {([
           ["turni", `Turni${toConfirm ? ` (${toConfirm})` : ""}`],
+          ["camere", "Camere"],
           ["disponibilita", "Disponibilità"],
-          ["assenza", "Segnala assenza"],
+          ["assenza", "Assenza"],
+          ["problema", "Problema"],
         ] as [Tab, string][]).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "tab active" : "tab"}
                   onClick={() => setTab(key)}>{label}</button>
@@ -132,11 +178,21 @@ export function WorkerApp() {
         <section aria-label="Turni">
           {upcoming.length === 0 && <p className="muted">Nessun turno in programma.</p>}
           {upcoming.map((a) => (
-            <AssignmentCard key={a.id} a={a} disabled={busy || !!cachedAt}
+            <AssignmentCard key={a.id} a={a} disabled={busy || !!cachedAt} siteCode={siteCode}
+              pending={waiting.filter((w) => w.assignment_id === a.id).at(-1)?.type ?? null}
+              onAttendance={(type, code) => attendance(a, type, code)}
               onConfirm={() => act(() => api.confirm(a), "Turno confermato.")}
               onDecline={(reason) => act(() => api.decline(a, reason), "Turno rifiutato: il coordinatore è stato avvisato.")} />
           ))}
         </section>
+      )}
+      {tab === "camere" && (
+        <Rooms units={units} disabled={busy || !!cachedAt}
+          onComplete={(u, r, n) => act(() => api.completeUnit(u, r, n), `Camera ${u.room_ref} completata.`)} />
+      )}
+      {tab === "problema" && (
+        <IncidentForm items={upcoming} disabled={busy || !!cachedAt}
+          onSubmit={(a, c, d) => act(() => api.incident(a, c, d), "Segnalazione inviata al coordinatore.")} />
       )}
       {tab === "disponibilita" && (
         <AvailabilityForm disabled={busy || !!cachedAt}

@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import mixins, serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -6,6 +7,7 @@ from apps.access.api import TenantRelatedField, TenantViewSet
 from apps.access.roles import Role
 from apps.core.errors import DomainError, ErrorCode
 from apps.core.idempotency import idempotent
+from apps.core.timeutils import parse_day
 from apps.core.versioning import require_version
 from apps.workforce import rules
 from apps.workforce.models import Worker
@@ -44,6 +46,9 @@ class TeamLeadScopeMixin:
         params = self.request.query_params
         if params.get("service_date"):
             qs = qs.filter(**{self.date_field: params["service_date"]})
+        for param, op in (("date_from", "gte"), ("date_to", "lte")):
+            if params.get(param):
+                qs = qs.filter(**{f"{self.date_field}__{op}": parse_day(params[param])})
         if params.get("site_id"):
             qs = qs.filter(**{self.site_lookup: params["site_id"]})
         return qs
@@ -75,7 +80,7 @@ class AssignmentViewSet(TeamLeadScopeMixin, mixins.ListModelMixin, mixins.Retrie
     supervisor_field, date_field, site_lookup = "shift__supervisor", "shift__service_date", "shift__site_id"
     action_roles = {
         "list": OPS, "retrieve": OPS, "create": COORD, "replace": COORD, "cancel": COORD,
-        "start": OPS, "complete": OPS, "no_show": OPS, "call_notices": {Role.HR},
+        "start": OPS, "complete": OPS, "no_show": OPS, "call_notices": {Role.HR}, "call_notices_due": {Role.HR},
     }
 
     def _out(self, a, status=200):
@@ -118,6 +123,17 @@ class AssignmentViewSet(TeamLeadScopeMixin, mixins.ListModelMixin, mixins.Retrie
     @action(detail=True, methods=["post"], url_path="no-show")
     def no_show(self, request, pk=None):
         return self._simple(request, scheduling.no_show, reason=request.data.get("reason", ""))
+
+    @action(detail=False, methods=["get"], url_path="call-notices-due")
+    def call_notices_due(self, request):
+        """Intermittent calls still without the preventive communication (PLN-03)."""
+        upcoming = self.get_queryset().filter(status__in=["offered", "confirmed"], ends_at__gte=timezone.now()).order_by("starts_at")
+        due = []
+        for a in upcoming[:500]:
+            contract = rules.active_contract(a.worker, a.shift.service_date)
+            if contract and contract.call_notice_required and not scheduling.call_notice_ok(a):
+                due.append(a)
+        return Response({"results": AssignmentSerializer(due, many=True).data})
 
     @action(detail=True, methods=["post"], url_path="call-notices")
     def call_notices(self, request, pk=None):

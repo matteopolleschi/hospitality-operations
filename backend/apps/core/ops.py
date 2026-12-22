@@ -1,7 +1,7 @@
 """Operations endpoints for runtimes without a shell (Cloudflare Workers).
 
-Both require ``Authorization: Bearer <OPS_TOKEN>`` and are disabled (404) when
-OPS_TOKEN is not configured. They are POST-only and idempotent.
+They require ``Authorization: Bearer <OPS_TOKEN>`` and are disabled (404) when
+OPS_TOKEN is not configured. They are POST-only and can be repeated safely.
 """
 
 import hmac
@@ -52,15 +52,50 @@ def _forbidden():
     return JsonResponse({"code": "FORBIDDEN", "detail": "Invalid operations token."}, status=403)
 
 
+# D1 caps the queries of one Worker invocation, and a new installation needs
+# over 1000: stop starting migrations after this many and ask for another call.
+MIGRATE_QUERY_BUDGET = 400
+
+
+def _migrate_some() -> dict:
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    queries = 0
+
+    def count(execute, sql, params, many, context):
+        nonlocal queries
+        queries += 1
+        return execute(sql, params, many, context)
+
+    applied: list[str] = []
+    with connection.execute_wrapper(count):
+        executor = MigrationExecutor(connection)
+        plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+        if plan:
+            executor.recorder.ensure_schema()
+            state = executor._create_project_state(with_applied_migrations=True)
+            for migration, _ in plan:
+                if queries >= MIGRATE_QUERY_BUDGET:
+                    break
+                state = executor.apply_migration(state, migration)
+                applied.append(str(migration))
+            # Permissions and content types are created by a last call of their own.
+            return {"status": "partial", "applied": applied, "remaining": len(plan) - len(applied)}
+        call_command("migrate", interactive=False, verbosity=0)
+    return {"status": "ok", "applied": [], "remaining": 0}
+
+
 @csrf_exempt
 @require_POST
 def migrate_view(request):
+    """Apply pending migrations in batches. Repeat while the status is "partial"."""
     if not _authorized(request):
         return _forbidden()
-    out = io.StringIO()
-    call_command("migrate", interactive=False, stdout=out, verbosity=1)
-    audit.record("ops.migrate", data={"output": out.getvalue()[-4000:]})
-    return JsonResponse({"status": "ok", "output": out.getvalue()})
+    result = _migrate_some()
+    if result["status"] == "ok":
+        audit.record("ops.migrate")
+    return JsonResponse(result)
 
 
 @csrf_exempt

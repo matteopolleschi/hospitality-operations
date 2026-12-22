@@ -11,6 +11,7 @@ import io
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.attendance.models import Timesheet
@@ -94,6 +95,7 @@ def _absence_days(org, start, end):
             day += dt.timedelta(days=1)
 
 
+@transaction.atomic
 def _finish_assignment(actor, batch):
     ids = batch.lines.filter(timesheet__isnull=False).values_list("timesheet__assignment", flat=True).distinct()
     for pk in list(ids):
@@ -156,6 +158,7 @@ def render_csv(batch) -> str:
     return out.getvalue()
 
 
+@transaction.atomic
 def advance(actor, batch, *, expected_version, target, external_ref=""):
     batch = lock_row(PayrollBatch, batch.pk, expected_version=expected_version)
     required = {B.APPROVED: B.GENERATED, B.ACKNOWLEDGED: B.APPROVED}[target]
